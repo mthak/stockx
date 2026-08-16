@@ -77,7 +77,7 @@ source .venv/bin/activate
 stock-options-api
 ```
 
-The API listens on `http://127.0.0.1:8000` by default. When `MASSIVE_API_KEY` is configured it tries Massive and automatically falls back to Yahoo when the plan returns an entitlement or rate-limit error. `GET /api/market` supplies watchlist quotes/history, `GET /api/analyze/AAPL` runs complete single-stock analysis, and `GET /api/scanner/{put_sell|long_call}` serves cached rotation snapshots.
+The API listens on `http://127.0.0.1:8000` by default. When `MASSIVE_API_KEY` is configured it tries Massive and automatically falls back to Yahoo when the plan returns an entitlement or rate-limit error. `GET /api/market` supplies watchlist quotes/history, `GET /api/analyze/AAPL` runs complete single-stock analysis, and `GET /api/scanner/{put_sell|long_call|covered_call}` serves cached rotation snapshots.
 
 ## Run the dashboard
 
@@ -110,5 +110,8 @@ The repository-level process manager starts the Python API and web dashboard wit
 The scanner dashboard exposes strategy-specific horizon tabs. Long calls support
 Weekly, Biweekly, Monthly, and 60-90D views; cash-secured puts support Standard,
 Weekly, and Biweekly views; covered calls support Weekly and Biweekly views.
+`./run.sh start`, `./run.sh restart`, and `./run.sh scan-all` generate all ten
+strategy/horizon snapshots before serving the dashboard. The API then checks the
+complete set every ten minutes and refreshes it when stale.
 
 This project is a quantitative decision-support tool, not financial advice.

@@ -38,10 +38,18 @@ Unavailable earnings and IV history do not silently pass as verified data. The c
 | Component | Points | Intent |
 |---|---:|---|
 | Momentum velocity | 35 | Reward daily/five-day acceleration and aligned EMAs |
-| Catalyst runway | 20 | Prefer a known event during the contract window without immediate gap exposure |
+| Catalyst runway | 20 | Prefer an event shortly after expiration, allowing possible pre-event IV support without intentionally crossing the binary event |
 | Relative strength and trend | 20 | Favor market leaders with constructive RSI |
 | IV value | 15 | Favor options priced cheaply versus realized volatility and IV history |
 | Contract efficiency | 10 | Reward target delta, target DTE, and a tight spread |
+
+## External methodology check
+
+The engine intentionally treats long calls differently from option-income trades. The [Options Industry Council long-call guide](https://www.optionseducation.org/strategies/all-strategies/long-call) describes the required bullish outlook, negative effect of time decay, and positive sensitivity to an IV increase. That supports the engine's momentum/trend, DTE, delta, and IV-value dimensions. It does not establish that any particular RSI, EMA, IV-rank, or spread threshold creates an edge; those remain StockX research parameters that must be validated out of sample.
+
+An earnings event inside the contract is no longer scored as an automatic benefit. It receives a warning and a reduced catalyst score because the binary gap and post-event IV decline can offset a correct directional view. The highest catalyst score is reserved for a known event up to 14 days after expiration, when pre-event volatility may support the option without requiring the position to cross the event.
+
+[SandiRidwan/option-scanner](https://github.com/SandiRidwan/option-scanner) validates several operational ideas—scheduled scans, persistent logging, alerts, and explicit liquidity inputs—but it is a custom 0DTE call-ranking bot. Its formula is not evidence for StockX's multi-horizon long-call thresholds, so no trading weights are copied from it.
 
 ## Commands
 

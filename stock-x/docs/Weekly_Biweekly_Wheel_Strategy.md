@@ -57,6 +57,11 @@ Unavailable earnings or IV history is visibly marked for manual verification. It
 - Underlying must be above its 50-day EMA.
 - An extremely extended daily move is penalized because short calls cap upside immediately after a breakout.
 - Ownership of 100 shares per contract is mandatory.
+- Ex-dividend timing and early-assignment risk must be verified manually until a dividend calendar is integrated.
+
+The [Options Industry Council covered-call guide](https://www.optionseducation.org/strategies/all-strategies/covered-call-buy-write) describes a neutral-to-modestly-bullish outlook, limited upside, share ownership, an acceptable liquidation strike, and assignment risk around ex-dividend dates. The [Cboe BXM methodology](https://cdn.cboe.com/api/global/us_indices/governance/BXM_Methodology.pdf) provides a well-known systematic buy/write benchmark, but it uses an index portfolio and scheduled near-term calls; it does not validate StockX's single-stock 0.15–0.30 delta or expected-move thresholds.
+
+For that reason, top daily gainers are only a discovery pool. A covered call is eligible for display only after its own income gates pass, and it should ultimately be matched against actual share inventory, cost basis, willingness to sell at the strike, and dividend calendar. The current scanner must not be read as a recommendation to buy a top gainer solely to write a call.
 
 ## Ranking weights
 
