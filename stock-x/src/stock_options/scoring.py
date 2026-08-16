@@ -34,11 +34,24 @@ def calculate_put_signals(market: MarketSnapshot, technicals: TechnicalSnapshot,
 
     band_width = max(technicals.bollinger_upper - technicals.bollinger_lower, 0.01)
     band_position = (spot - technicals.bollinger_lower) / band_width
-    bollinger_fraction = 1.0 if 0.25 <= band_position <= 0.72 else 0.55 if 0.1 <= band_position <= 0.9 else 0.2
-    bollinger = _signal("bollinger", band_position, bollinger_fraction, "balanced" if bollinger_fraction == 1 else "extended", f"Price is at {band_position:.0%} of the Bollinger range.")
+    position_fraction = 1.0 if 0.25 <= band_position <= 0.72 else 0.55 if 0.1 <= band_position <= 0.9 else 0.2
+    # Band width as a percentage of price reflects the 20-bar realised volatility environment.
+    # A contracted band (< 4 % of spot) means the stock has been quiet — ideal for selling
+    # premium.  A wide band (≥ 20 % of spot) overlaps with the ATR signal but is captured
+    # here for the band-specific dimension.  Width fraction is blended 30/70 with position.
+    band_width_pct = band_width / spot
+    width_fraction = clamp(1 - max(0, band_width_pct - 0.04) / 0.16)
+    bollinger_fraction = 0.7 * position_fraction + 0.3 * width_fraction
+    bollinger = _signal("bollinger", band_position, bollinger_fraction, "balanced" if position_fraction == 1 else "extended", f"Price is at {band_position:.0%} of the Bollinger range; band width is {band_width_pct:.1%} of spot.")
 
-    volume_fraction = clamp(1 - abs(technicals.relative_volume - 1.15) / 1.25)
-    volume = _signal("relative_volume", technicals.relative_volume, volume_fraction, "confirming" if technicals.relative_volume >= 1 else "quiet", f"Relative volume is {technicals.relative_volume:.2f}x.")
+    # High volume on a down day signals distribution (bearish).  High volume on an up day
+    # confirms the move.  Apply a 0.5 discount when the most recent completed session closed
+    # lower than the session before it.
+    last_daily_return = (market.history[-1].close - market.history[-2].close) / market.history[-2].close
+    direction_factor = 1.0 if last_daily_return >= 0 else 0.5
+    volume_fraction = clamp((1 - abs(technicals.relative_volume - 1.15) / 1.25) * direction_factor)
+    vol_direction = "confirming" if technicals.relative_volume >= 1 and last_daily_return >= 0 else "distributing" if technicals.relative_volume >= 1 else "quiet"
+    volume = _signal("relative_volume", technicals.relative_volume, volume_fraction, vol_direction, f"Relative volume is {technicals.relative_volume:.2f}x on a {'up' if last_daily_return >= 0 else 'down'} day ({last_daily_return:.1%}).")
 
     max_oi = max((contract.open_interest for contract in options.contracts), default=0)
     oi = _signal("put_open_interest", max_oi, max_oi / 2400, "supportive" if max_oi >= 1200 else "light", f"Peak eligible-chain put open interest is {max_oi:,} contracts.")
@@ -46,12 +59,19 @@ def calculate_put_signals(market: MarketSnapshot, technicals: TechnicalSnapshot,
     macd_spread = technicals.macd - technicals.macd_signal
     macd = _signal("macd", macd_spread, 1.0 if macd_spread > 0 else 0.35, "positive" if macd_spread > 0 else "negative", f"MACD is {macd_spread:.3f} versus its signal line.")
 
-    flow_fraction = clamp(1 - abs(options.put_call_ratio - 1.05) / 1.2)
-    flow = _signal("options_flow", options.put_call_ratio, flow_fraction, "balanced" if 0.8 <= options.put_call_ratio <= 1.4 else "skewed", f"Mock put/call positioning ratio is {options.put_call_ratio:.2f}; unusual-flow integration is pending a live provider.")
+    # For put sellers an elevated P/C ratio means puts are more expensive than calls —
+    # exactly when premium collection is richest.  A V-shape centered at 1.05 penalises
+    # high P/C values (e.g. P/C=2.0 scored only 21%), which is backwards.  Score rises
+    # monotonically from 0 at P/C=0.6 (calls dominate, puts are cheap) to full credit at
+    # P/C≥1.6 (puts expensive).  The clamp handles extreme panic values without a separate
+    # decay branch; if live unusual-flow data is added later this range should be retuned.
+    flow_fraction = clamp((options.put_call_ratio - 0.6) / 1.0)
+    flow_direction = "put-elevated" if options.put_call_ratio >= 1.2 else "balanced" if options.put_call_ratio >= 0.8 else "call-skewed"
+    flow = _signal("options_flow", options.put_call_ratio, flow_fraction, flow_direction, f"Put/call ratio is {options.put_call_ratio:.2f}; higher values indicate elevated put premium, which benefits sellers.")
     return trend, rsi_result, support, iv_rank, atr, bollinger, volume, oi, macd, flow
 
 
-def risk_warnings(market: MarketSnapshot, technicals: TechnicalSnapshot, options: OptionsSnapshot) -> tuple[RiskWarning, ...]:
+def risk_warnings(market: MarketSnapshot, technicals: TechnicalSnapshot, options: OptionsSnapshot, *, market_regime_bullish: bool | None = None) -> tuple[RiskWarning, ...]:
     warnings: list[RiskWarning] = []
     if market.earnings_in_days is not None and market.earnings_in_days <= 7:
         warnings.append(RiskWarning("EVENT_RISK", "high", f"Earnings are expected in {market.earnings_in_days} days."))
@@ -66,10 +86,17 @@ def risk_warnings(market: MarketSnapshot, technicals: TechnicalSnapshot, options
         warnings.append(RiskWarning("OPTIONS_LIQUIDITY", "high", "No option contracts pass initial liquidity checks."))
     if options.iv_rank is None:
         warnings.append(RiskWarning("IV_HISTORY_UNAVAILABLE", "medium", f"IV rank requires 20 observations; {options.iv_history_samples} are currently available."))
+    # A broad-market regime flag can be injected by the caller once multi-symbol lookup is
+    # supported.  When the market index is below its 200-day EMA (bear regime), selling puts
+    # on individual stocks carries substantially higher tail risk and should be flagged.
+    if market_regime_bullish is False:
+        warnings.append(RiskWarning("BEAR_MARKET_REGIME", "high", "Broad market index is below its 200-day EMA; put-selling risk is elevated in a downtrending macro environment."))
+    elif market_regime_bullish is None:
+        warnings.append(RiskWarning("MARKET_REGIME_UNKNOWN", "low", "Broad market regime has not been evaluated; verify that SPY/QQQ is above its 200-day EMA before selling puts."))
     return tuple(warnings)
 
 
-def score_put_strategy(market: MarketSnapshot, technicals: TechnicalSnapshot, options: OptionsSnapshot) -> StrategyScore:
+def score_put_strategy(market: MarketSnapshot, technicals: TechnicalSnapshot, options: OptionsSnapshot, *, market_regime_bullish: bool | None = None) -> StrategyScore:
     components = calculate_put_signals(market, technicals, options)
     total = round(sum(component.score for component in components), 2)
-    return StrategyScore("PUT_SELL", total, rating_for(total), components, risk_warnings(market, technicals, options))
+    return StrategyScore("PUT_SELL", total, rating_for(total), components, risk_warnings(market, technicals, options, market_regime_bullish=market_regime_bullish))
