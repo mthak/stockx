@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from .indicators import clamp
 from .scanner_models import ScannerCandidate, ScannerContract, StockScanMetrics
-from .v2_scoring import V2Evaluation, expected_move
+from .v2_scoring import V2Evaluation, _long_call_catalyst_score, expected_move
 
 
 HORIZONS = {
@@ -27,17 +27,6 @@ LONG_CALL_TIME_EXITS = {
     "monthly": 10,
     "long_term": 21,
 }
-
-
-def _long_call_catalyst_score(earnings_in_days: int | None, dte: int) -> float:
-    """Prefer pre-event IV runway without treating a binary event as free alpha."""
-    if earnings_in_days is None:
-        return 0.50
-    if 0 <= earnings_in_days <= dte:
-        return 0.25
-    if dte < earnings_in_days <= dte + 14:
-        return 1.00
-    return 0.35
 
 
 def horizon_spec(strategy: str, horizon: str) -> tuple[int, int, int]:

@@ -13,7 +13,7 @@ def _signal(name: str, value: float, fraction: float, direction: str, explanatio
 def calculate_put_signals(market: MarketSnapshot, technicals: TechnicalSnapshot, options: OptionsSnapshot) -> tuple[SignalResult, ...]:
     spot = market.last_price
     bullish_layers = sum((spot >= technicals.ema20, technicals.ema20 >= technicals.ema50, technicals.ema50 >= technicals.ema200))
-    trend = _signal("trend", technicals.ema20, bullish_layers / 3, "bullish" if bullish_layers >= 2 else "bearish", f"{bullish_layers}/3 bullish EMA relationships hold.")
+    trend = _signal("trend", float(bullish_layers), bullish_layers / 3, "bullish" if bullish_layers >= 2 else "bearish", f"{bullish_layers}/3 bullish EMA relationships hold.")
 
     rsi_fraction = 1.0 if 38 <= technicals.rsi <= 62 else 0.65 if 30 <= technicals.rsi <= 70 else 0.25
     rsi_result = _signal("rsi", technicals.rsi, rsi_fraction, "neutral" if rsi_fraction == 1 else "extended", f"RSI is {technicals.rsi:.1f}; neutral momentum is preferred for put selling.")

@@ -10,23 +10,29 @@ def ema(values: list[float], period: int) -> float:
     if not values:
         raise ValueError("EMA requires at least one value")
     multiplier = 2 / (period + 1)
-    result = values[0]
-    for value in values[1:]:
+    # Seed with the SMA of the first `period` bars (or all bars when history is shorter)
+    # so that the initial value matches the data rather than being biased by a single bar.
+    seed_window = values[:period]
+    result = sum(seed_window) / len(seed_window)
+    for value in values[len(seed_window):]:
         result = value * multiplier + result * (1 - multiplier)
     return result
 
 
 def rsi(values: list[float], period: int = 14) -> float:
     changes = [current - previous for previous, current in zip(values, values[1:])]
-    recent = changes[-period:]
-    gains = [max(change, 0) for change in recent]
-    losses = [abs(min(change, 0)) for change in recent]
-    average_gain = fmean(gains) if gains else 0
-    average_loss = fmean(losses) if losses else 0
-    if average_loss == 0:
+    if len(changes) < period:
+        return 50.0
+    # Wilder's smoothed RSI: seed with the simple average of the first `period` changes,
+    # then apply exponential smoothing ((prev * (period-1) + current) / period).
+    avg_gain = sum(max(c, 0) for c in changes[:period]) / period
+    avg_loss = sum(abs(min(c, 0)) for c in changes[:period]) / period
+    for change in changes[period:]:
+        avg_gain = (avg_gain * (period - 1) + max(change, 0)) / period
+        avg_loss = (avg_loss * (period - 1) + abs(min(change, 0))) / period
+    if avg_loss == 0:
         return 100.0
-    relative_strength = average_gain / average_loss
-    return 100 - (100 / (1 + relative_strength))
+    return 100 - (100 / (1 + avg_gain / avg_loss))
 
 
 def build_technicals(market: MarketSnapshot) -> TechnicalSnapshot:
