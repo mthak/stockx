@@ -1,0 +1,52 @@
+{
+  "strategy": "long_call",
+  "exit_policy": "expiry",
+  "requested_trades": 5,
+  "repriced_trades": 2,
+  "coverage_percent": 40.0,
+  "win_rate_percent": 0.0,
+  "average_return_percent": -69.653,
+  "median_return_percent": -69.653,
+  "modeled_portfolio_return_percent": -69.65,
+  "maximum_drawdown_percent": -69.65,
+  "source": "massive_options_day_aggregate_flat_files",
+  "warnings": [
+    "DLTR 2025-01-02: no matching historical contract",
+    "EXE 2025-01-02: no matching historical contract",
+    "IBKR 2025-01-02: no matching historical contract"
+  ],
+  "trades": [
+    {
+      "strategy": "long_call",
+      "symbol": "KMI",
+      "option_ticker": "O:KMI250321C00028000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-03-21",
+      "expiration": "2025-03-21",
+      "strike": 28.0,
+      "entry_price": 1.5477,
+      "exit_price": 0.0097,
+      "entry_delta": 0.5876,
+      "entry_iv": 0.241,
+      "return_percent": -99.3753,
+      "exit_reason": "expiration"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "NRG",
+      "option_ticker": "O:NRG250321C00095000",
+      "signal_date": "2025-01-10",
+      "entry_date": "2025-01-13",
+      "exit_date": "2025-03-21",
+      "expiration": "2025-03-21",
+      "strike": 95.0,
+      "entry_price": 8.2,
+      "exit_price": 4.9335,
+      "entry_delta": 0.649,
+      "entry_iv": 0.3383,
+      "return_percent": -39.9306,
+      "exit_reason": "expiration"
+    }
+  ]
+}

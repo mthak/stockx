@@ -1,0 +1,67 @@
+{
+  "strategy": "long_call",
+  "exit_policy": "managed",
+  "requested_trades": 5,
+  "repriced_trades": 3,
+  "coverage_percent": 60.0,
+  "win_rate_percent": 66.67,
+  "average_return_percent": 20.7139,
+  "median_return_percent": 25.7444,
+  "modeled_portfolio_return_percent": 72.2,
+  "maximum_drawdown_percent": -10.05,
+  "source": "massive_options_day_aggregate_flat_files",
+  "warnings": [
+    "DLTR 2025-01-02: no matching historical contract",
+    "IBKR 2025-01-02: no matching historical contract"
+  ],
+  "trades": [
+    {
+      "strategy": "long_call",
+      "symbol": "EQT",
+      "option_ticker": "O:EQT250110C00047000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-08",
+      "expiration": "2025-01-10",
+      "strike": 47.0,
+      "entry_price": 1.5067,
+      "exit_price": 1.911,
+      "entry_delta": 0.642,
+      "entry_iv": 0.3797,
+      "return_percent": 25.7444,
+      "exit_reason": "time_exit"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "KMI",
+      "option_ticker": "O:KMI250117C00028000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-06",
+      "expiration": "2025-01-17",
+      "strike": 28.0,
+      "entry_price": 0.7072,
+      "exit_price": 0.39,
+      "entry_delta": 0.5984,
+      "entry_iv": 0.2403,
+      "return_percent": -45.8521,
+      "exit_reason": "stop_loss"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "DAL",
+      "option_ticker": "O:DAL250124C00066000",
+      "signal_date": "2025-01-10",
+      "entry_date": "2025-01-13",
+      "exit_date": "2025-01-10",
+      "expiration": "2025-01-24",
+      "strike": 66.0,
+      "entry_price": 1.394,
+      "exit_price": 2.5642,
+      "entry_delta": 0.5637,
+      "entry_iv": 0.251,
+      "return_percent": 82.2495,
+      "exit_reason": "profit_target"
+    }
+  ]
+}

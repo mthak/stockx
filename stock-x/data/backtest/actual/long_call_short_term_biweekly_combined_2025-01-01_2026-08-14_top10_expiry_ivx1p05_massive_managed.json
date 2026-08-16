@@ -1,0 +1,67 @@
+{
+  "strategy": "long_call",
+  "exit_policy": "managed",
+  "requested_trades": 5,
+  "repriced_trades": 3,
+  "coverage_percent": 60.0,
+  "win_rate_percent": 66.67,
+  "average_return_percent": 23.1102,
+  "median_return_percent": 53.218,
+  "modeled_portfolio_return_percent": 23.11,
+  "maximum_drawdown_percent": 0.0,
+  "source": "massive_options_day_aggregate_flat_files",
+  "warnings": [
+    "DLTR 2025-01-02: no matching historical contract",
+    "EXE 2025-01-02: no matching historical contract"
+  ],
+  "trades": [
+    {
+      "strategy": "long_call",
+      "symbol": "EQT",
+      "option_ticker": "O:EQT250124C00046000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-14",
+      "expiration": "2025-01-24",
+      "strike": 46.0,
+      "entry_price": 2.8187,
+      "exit_price": 4.3388,
+      "entry_delta": 0.6977,
+      "entry_iv": 0.3598,
+      "return_percent": 53.218,
+      "exit_reason": "profit_target"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "KMI",
+      "option_ticker": "O:KMI250117C00028000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-06",
+      "expiration": "2025-01-17",
+      "strike": 28.0,
+      "entry_price": 0.7072,
+      "exit_price": 0.39,
+      "entry_delta": 0.5984,
+      "entry_iv": 0.2403,
+      "return_percent": -45.8521,
+      "exit_reason": "stop_loss"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "VST",
+      "option_ticker": "O:VST250124C00150000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-06",
+      "expiration": "2025-01-24",
+      "strike": 150.0,
+      "entry_price": 10.7625,
+      "exit_price": 17.4525,
+      "entry_delta": 0.6197,
+      "entry_iv": 0.5436,
+      "return_percent": 61.9646,
+      "exit_reason": "profit_target"
+    }
+  ]
+}

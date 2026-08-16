@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stock-options-engine"
+version = "0.1.0"
+description = "Deterministic stock and options recommendation engine"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "lxml>=5,<7",
+  "pandas>=2.2,<4",
+  "python-dotenv>=1,<2",
+  "uvicorn[standard]>=0.34,<1",
+  "yfinance>=1.0,<2",
+]
+
+[project.scripts]
+stock-options = "stock_options.cli:main"
+stock-options-api = "stock_options.api:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

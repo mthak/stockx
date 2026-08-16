@@ -1,0 +1,17 @@
+{
+  "strategy": "put_sell",
+  "exit_policy": "expiry",
+  "requested_trades": 1,
+  "repriced_trades": 0,
+  "coverage_percent": 0.0,
+  "win_rate_percent": 0,
+  "average_return_percent": 0,
+  "median_return_percent": 0,
+  "modeled_portfolio_return_percent": 0.0,
+  "maximum_drawdown_percent": 0.0,
+  "source": "massive_options_day_aggregate_flat_files",
+  "warnings": [
+    "IBKR 2024-01-17: Massive flat-file download failed for 2024-01-18: An error occurred (403) when calling the GetObject operation: Forbidden"
+  ],
+  "trades": []
+}

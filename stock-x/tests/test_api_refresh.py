@@ -1,0 +1,46 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+from stock_options import api
+
+
+class ScannerRefreshMetadataTests(unittest.TestCase):
+    def test_uses_oldest_horizon_and_ten_minute_interval(self):
+        now = datetime.now(timezone.utc)
+        times = [now - timedelta(minutes=4) + timedelta(seconds=index) for index in range(len(api.SCANNER_REFRESH_MATRIX))]
+
+        with patch.object(api, "_scanner_snapshot_times", return_value=times), patch.object(api, "SCANNER_REFRESH_SECONDS", 600):
+            metadata = api._scanner_refresh_metadata()
+
+        self.assertFalse(metadata["stale"])
+        self.assertEqual(metadata["interval_seconds"], 600)
+        self.assertEqual(metadata["last_updated"], times[0].isoformat())
+
+    def test_marks_snapshots_stale_after_interval(self):
+        now = datetime.now(timezone.utc)
+        with patch.object(api, "_scanner_snapshot_times", return_value=[now - timedelta(minutes=11)] * len(api.SCANNER_REFRESH_MATRIX)), patch.object(api, "SCANNER_REFRESH_SECONDS", 600):
+            metadata = api._scanner_refresh_metadata()
+
+        self.assertTrue(metadata["stale"])
+
+    def test_refresh_matrix_covers_every_dashboard_tab(self):
+        self.assertEqual(
+            set(api.SCANNER_REFRESH_MATRIX),
+            {
+                ("put_sell", "v2", "standard"),
+                ("put_sell", "short_term", "weekly"),
+                ("put_sell", "short_term", "biweekly"),
+                ("long_call", "v2", "standard"),
+                ("long_call", "short_term", "weekly"),
+                ("long_call", "short_term", "biweekly"),
+                ("long_call", "short_term", "monthly"),
+                ("long_call", "short_term", "long_term"),
+                ("covered_call", "short_term", "weekly"),
+                ("covered_call", "short_term", "biweekly"),
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

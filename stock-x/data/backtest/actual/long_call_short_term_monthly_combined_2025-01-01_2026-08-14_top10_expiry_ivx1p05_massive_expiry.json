@@ -1,0 +1,82 @@
+{
+  "strategy": "long_call",
+  "exit_policy": "expiry",
+  "requested_trades": 5,
+  "repriced_trades": 4,
+  "coverage_percent": 80.0,
+  "win_rate_percent": 25.0,
+  "average_return_percent": -55.5762,
+  "median_return_percent": -96.6227,
+  "modeled_portfolio_return_percent": -55.58,
+  "maximum_drawdown_percent": -55.58,
+  "source": "massive_options_day_aggregate_flat_files",
+  "warnings": [
+    "VST 2025-01-02: no matching historical contract"
+  ],
+  "trades": [
+    {
+      "strategy": "long_call",
+      "symbol": "EQT",
+      "option_ticker": "O:EQT250207C00047000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-31",
+      "expiration": "2025-02-07",
+      "strike": 47.0,
+      "entry_price": 2.7982,
+      "exit_price": 4.7775,
+      "entry_delta": 0.595,
+      "entry_iv": 0.3754,
+      "return_percent": 69.9422,
+      "exit_reason": "expiration"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "DLTR",
+      "option_ticker": "O:DLTR250207C00076000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-02-07",
+      "expiration": "2025-02-07",
+      "strike": 76.0,
+      "entry_price": 2.7265,
+      "exit_price": 0.0292,
+      "entry_delta": 0.6194,
+      "entry_iv": 0.2047,
+      "return_percent": -98.9323,
+      "exit_reason": "expiration"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "KMI",
+      "option_ticker": "O:KMI250131C00028000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-31",
+      "expiration": "2025-01-31",
+      "strike": 28.0,
+      "entry_price": 0.9635,
+      "exit_price": 0.0097,
+      "entry_delta": 0.5859,
+      "entry_iv": 0.2431,
+      "return_percent": -99.0015,
+      "exit_reason": "expiration"
+    },
+    {
+      "strategy": "long_call",
+      "symbol": "WMB",
+      "option_ticker": "O:WMB250131C00056000",
+      "signal_date": "2025-01-02",
+      "entry_date": "2025-01-03",
+      "exit_date": "2025-01-31",
+      "expiration": "2025-01-31",
+      "strike": 56.0,
+      "entry_price": 1.7015,
+      "exit_price": 0.0975,
+      "entry_delta": 0.5606,
+      "entry_iv": 0.2315,
+      "return_percent": -94.3132,
+      "exit_reason": "expiration"
+    }
+  ]
+}
