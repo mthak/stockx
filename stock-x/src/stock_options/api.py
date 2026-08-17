@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -17,28 +18,18 @@ from .config import SUPPORTED_SYMBOLS
 from .engine import analyze_symbol
 from .providers import MassiveDataProvider, YahooFinanceDataProvider
 from .scanner_store import ScannerSnapshotStore
+from .scanner_refresh import DEFAULT_SCAN_MATRIX, scanner_variant
 
 load_dotenv()
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 SCANNER_REFRESH_SECONDS = int(os.getenv("SCANNER_REFRESH_SECONDS", "600"))
 SCANNER_AUTO_REFRESH = os.getenv("SCANNER_AUTO_REFRESH", "true").lower() in {"1", "true", "yes"}
-SCANNER_REFRESH_MATRIX = (
-    ("put_sell", "v2", "standard"),
-    ("put_sell", "short_term", "weekly"),
-    ("put_sell", "short_term", "biweekly"),
-    ("long_call", "v2", "standard"),
-    ("long_call", "short_term", "weekly"),
-    ("long_call", "short_term", "biweekly"),
-    ("long_call", "short_term", "monthly"),
-    ("long_call", "short_term", "long_term"),
-    ("covered_call", "short_term", "weekly"),
-    ("covered_call", "short_term", "biweekly"),
-    ("covered_call", "v3", "monthly"),
-)
+SCANNER_REFRESH_MATRIX = DEFAULT_SCAN_MATRIX
 _scanner_refresh_task: asyncio.Task[None] | None = None
 _scanner_scheduler_task: asyncio.Task[None] | None = None
 _scanner_refresh_started_at: datetime | None = None
+_scanner_refresh_completed_at: datetime | None = None
 _scanner_refresh_error: str | None = None
 
 app = FastAPI(title="StockX Market API", version="0.1.0")
@@ -46,9 +37,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http
 
 
 def _scanner_variant(version: str, horizon: str) -> str:
-    if version == "v3":
-        return f"v3_{horizon}"
-    return horizon if version == "short_term" else "v2"
+    return scanner_variant(version, horizon)
 
 
 def _scanner_snapshot_times() -> list[datetime]:
@@ -70,37 +59,49 @@ def _scanner_refresh_metadata() -> dict[str, Any]:
     times = _scanner_snapshot_times()
     last_updated = min(times) if len(times) == len(SCANNER_REFRESH_MATRIX) else None
     now = datetime.now(timezone.utc)
-    stale = last_updated is None or now - last_updated >= timedelta(seconds=SCANNER_REFRESH_SECONDS)
+    freshness_anchor = last_updated or _scanner_refresh_completed_at
+    stale = freshness_anchor is None or now - freshness_anchor >= timedelta(seconds=SCANNER_REFRESH_SECONDS)
     refreshing = _scanner_refresh_task is not None and not _scanner_refresh_task.done()
     return {
         "refreshing": refreshing,
         "stale": stale,
         "last_updated": last_updated.isoformat() if last_updated else None,
         "refresh_started_at": _scanner_refresh_started_at.isoformat() if _scanner_refresh_started_at else None,
-        "next_refresh_at": (last_updated + timedelta(seconds=SCANNER_REFRESH_SECONDS)).isoformat() if last_updated else None,
+        "refresh_completed_at": _scanner_refresh_completed_at.isoformat() if _scanner_refresh_completed_at else None,
+        "next_refresh_at": (freshness_anchor + timedelta(seconds=SCANNER_REFRESH_SECONDS)).isoformat() if freshness_anchor else None,
         "interval_seconds": SCANNER_REFRESH_SECONDS,
         "error": _scanner_refresh_error,
     }
 
 
 def _run_scanner_refresh() -> None:
-    for strategy, version, horizon in SCANNER_REFRESH_MATRIX:
-        result = subprocess.run(
-            [sys.executable, "-m", "stock_options.cli", "scan", "--provider", "auto", "--version", version, "--strategy", strategy, "--horizon", horizon, "--universe", "combined", "--top-movers", "50", "--limit", "25", "--covered-call-yield-cap", "25"],
-            cwd=PROJECT_DIR, capture_output=True, text=True, timeout=600,
-        )
-        if result.returncode:
-            detail = (result.stderr or result.stdout).strip()[-500:]
-            raise RuntimeError(f"{strategy}/{horizon} scanner refresh failed: {detail}")
+    result = subprocess.run(
+        [sys.executable, "-m", "stock_options.cli", "scan-matrix", "--provider", "auto", "--universe", "combined", "--top-movers", "50", "--limit", "25", "--covered-call-yield-cap", "25"],
+        cwd=PROJECT_DIR, capture_output=True, text=True, timeout=1800,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-500:]
+        raise RuntimeError(f"scanner matrix refresh failed: {detail}")
+    if result.stdout.strip():
+        report = json.loads(result.stdout)
+        if report.get("failed"):
+            failed = [
+                f"{item['strategy']}/{item['horizon']}"
+                for item in report.get("results", [])
+                if item.get("status") == "failed"
+            ]
+            raise RuntimeError(f"scanner matrix partially refreshed; failed: {', '.join(failed)}")
 
 
 async def _refresh_scanners() -> None:
-    global _scanner_refresh_error
+    global _scanner_refresh_error, _scanner_refresh_completed_at
     try:
         await asyncio.to_thread(_run_scanner_refresh)
         _scanner_refresh_error = None
     except Exception as error:
         _scanner_refresh_error = str(error)[:500]
+    finally:
+        _scanner_refresh_completed_at = datetime.now(timezone.utc)
 
 
 def _start_scanner_refresh() -> None:

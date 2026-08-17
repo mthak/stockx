@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,17 @@ class OptionSetupMetrics:
     breakout: bool
     breakout_percent: float
     relative_volume: float
+
+
+@dataclass(frozen=True)
+class PreparedScannerMarket:
+    """One reusable market snapshot shared by all strategy scans in a refresh."""
+
+    universe: str
+    memberships: dict[str, tuple[str, ...]]
+    frames: dict[str, Any]
+    market_date: date
+    metrics: tuple[StockScanMetrics, ...]
 
 
 @dataclass(frozen=True)

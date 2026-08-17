@@ -20,6 +20,7 @@ from .providers import MassiveDataProvider, TradierDataProvider, YahooFinanceDat
 from .scanner_store import ScannerSnapshotStore
 from .scanner_yahoo import YahooDailyScanner
 from .scanner_massive import MassiveDailyScanner
+from .scanner_refresh import refresh_scanner_matrix
 from dotenv import load_dotenv
 
 
@@ -50,6 +51,12 @@ def main() -> None:
     scan.add_argument("--horizon", default="standard", choices=("standard", "weekly", "biweekly", "monthly", "long_term"), help="Expiration horizon for short_term scans")
     scan.add_argument("--provider", default="auto", choices=("auto", "massive", "yahoo"), help="Scanner feed; auto prefers Massive and falls back to Yahoo")
     scan.add_argument("--covered-call-yield-cap", type=float, default=float(os.getenv("COVERED_CALL_V3_YIELD_CAP_PERCENT", "25")), help="Annualized yield percentage receiving all 10 V3 income points")
+    scan_matrix = subparsers.add_parser("scan-matrix", help="Refresh every dashboard scan with shared strategy-specific discovery data")
+    scan_matrix.add_argument("--universe", default="combined", choices=("combined", "sp500", "nasdaq100"))
+    scan_matrix.add_argument("--top-movers", type=int, default=50)
+    scan_matrix.add_argument("--limit", type=int, default=25)
+    scan_matrix.add_argument("--provider", default="auto", choices=("auto", "massive", "yahoo"))
+    scan_matrix.add_argument("--covered-call-yield-cap", type=float, default=float(os.getenv("COVERED_CALL_V3_YIELD_CAP_PERCENT", "25")))
     backtest = subparsers.add_parser("backtest", help="Backtest top-ranked puts and calls with transparent proxy option prices")
     backtest.add_argument("--strategy", default="both", choices=("put_sell", "long_call", "covered_call", "both", "wheel"))
     backtest.add_argument("--universe", default="combined", choices=("combined", "sp500", "nasdaq100"))
@@ -89,6 +96,18 @@ def main() -> None:
         for symbol in args.symbols:
             result = MassiveIVBackfiller(provider, store).backfill(symbol, weeks=args.weeks)
             print(json.dumps(asdict(result), default=_json_default, indent=2))
+        return
+    if args.command == "scan-matrix":
+        report = refresh_scanner_matrix(
+            provider=args.provider,
+            universe=args.universe,
+            top_movers=args.top_movers,
+            candidate_limit=args.limit,
+            covered_call_yield_cap=args.covered_call_yield_cap / 100,
+        )
+        print(json.dumps(report, default=_json_default, indent=2))
+        if report["saved"] == 0:
+            raise RuntimeError("Every scanner matrix entry failed; existing snapshots were preserved")
         return
     if args.command == "scan":
         store = ScannerSnapshotStore()

@@ -278,18 +278,8 @@ run_scan() {
 }
 
 refresh_default_scans() {
-  echo "Refreshing all scanner snapshots..."
-  run_scan put_sell standard combined
-  run_scan put_sell weekly combined
-  run_scan put_sell biweekly combined
-  run_scan long_call standard combined
-  run_scan long_call weekly combined
-  run_scan long_call biweekly combined
-  run_scan long_call monthly combined
-  run_scan long_call long_term combined
-  run_scan covered_call weekly combined
-  run_scan covered_call biweekly combined
-  run_scan covered_call monthly combined
+  echo "Refreshing all scanner snapshots with shared market data..."
+  "$PROJECT_DIR/.venv/bin/stock-options" scan-matrix --provider auto --universe combined --top-movers 50 --limit 25 --covered-call-yield-cap 25
   echo "Put-sell, long-call, and covered-call scanner snapshots are current."
 }
 

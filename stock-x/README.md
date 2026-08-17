@@ -11,7 +11,7 @@ An explainable, deterministic decision-support engine for single-stock analysis 
 - Ranked put candidates for 20-45 DTE
 - CLI and unit tests
 - React dashboard in `web/` with watchlist, chart, score breakdown, warnings, and candidates
-- Daily top-50 gainer discovery across a cached 500+ stock universe
+- Strategy-specific Top-50 discovery across a cached 500+ stock universe
 - Strategy-specific Top 10/20/25 cash-secured-put and bullish-call rankings
 - Auditable daily JSON snapshots consumed by the `/scanner` dashboard
 
@@ -31,6 +31,7 @@ python3 -m unittest discover -s tests -v
 ```bash
 source .venv/bin/activate
 stock-options scan --strategy both --universe combined --top-movers 50 --limit 25
+stock-options scan-matrix --provider auto --universe combined --top-movers 50 --limit 25
 ```
 
 The dashboard's Standard horizon uses the V2 gate model. Weekly, biweekly,
@@ -55,11 +56,29 @@ The experimental covered-call V3 ranking model, annualized-yield normalization,
 and display economics are documented in
 [`docs/Covered_Call_V3_Strategy.md`](docs/Covered_Call_V3_Strategy.md).
 
-The scan loads current S&P 500 and Nasdaq-100 constituents, uses Massive's full-market stock snapshot for discovery, loads Massive aggregate history for the leading movers, and evaluates Massive option-chain snapshots. If the Massive plan omits live option quotes, Yahoo supplies only bid/ask; if Massive fails entirely, the complete scan falls back to Yahoo. Cached snapshots are written under `data/scanner/`. Run it once after reliable closing data is available each market day. Every strategy view supports Top 10/20/25 and shows Delta, Gamma, daily Theta, IV, liquidity, and gate status for each displayed contract.
+The matrix scan loads current S&P 500 and Nasdaq-100 constituents and prepares one
+shared market snapshot. It then produces distinct preliminary pools: controlled
+bullish/neutral support setups for sell puts, momentum and relative-strength
+leaders for long calls, and extended/near-resistance setups for covered calls.
+The pools retain strategy membership while their union deduplicates histories,
+earnings, dividends, and overlapping call-chain requests. A failed horizon is
+reported independently and does not prevent the remaining snapshots from being
+saved. If Massive fails for an entry, that entry falls back to Yahoo. Cached
+snapshots are written under `data/scanner/`. Every strategy view supports Top
+10/20/25 and shows Delta, Gamma, daily Theta, IV, liquidity, and gate status.
 
-Provider responses are cached persistently under `data/scanner/cache/`, so Standard, Weekly, and Biweekly startup scans reuse the same Massive market snapshot and daily histories. Stock and option snapshots use short configurable TTLs; daily history uses a six-hour TTL. If a refresh fails, the last cached Massive payload is retained and the scan is marked with a stale-cache warning.
+Provider responses are cached persistently under `data/scanner/cache/`. In one
+matrix refresh, in-memory deduplication also ensures overlapping call horizons
+share the same broad 5-120 DTE response and put horizons share the same 5-45 DTE
+response per symbol. Stock and option snapshots use short configurable TTLs;
+daily history uses a six-hour TTL. If a refresh fails, the last cached Massive
+payload is retained and the scan is marked with a stale-cache warning.
 
-While the API is running, it checks the three sell-put snapshots every 30 seconds and starts one background refresh when the oldest snapshot is at least 10 minutes old. Scanner responses include refresh state, last-update time, next-refresh time, and any refresh error. The dashboard polls normally every 30 seconds and every three seconds while a refresh is running, displaying the last successful update until the new snapshots are atomically saved.
+While the API is running, it checks all dashboard snapshots every 30 seconds and
+starts one shared background matrix refresh when the oldest snapshot is at least
+10 minutes old. Scanner responses include refresh state, last-update time,
+next-refresh time, and any refresh error. The dashboard polls normally every 30
+seconds and every three seconds while a refresh is running.
 
 ## Backtest the Top 10 strategies
 

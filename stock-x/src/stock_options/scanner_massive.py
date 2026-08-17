@@ -42,6 +42,7 @@ class MassiveDailyScanner(YahooDailyScanner):
             quote_ticker_factory = yf.Ticker
         self.quote_ticker_factory = quote_ticker_factory
         self._quote_cache: dict[tuple[str, str, str], dict[float, tuple[float, float, int]]] = {}
+        self._option_rows_cache: dict[tuple[str, str, date, float], list[dict[str, Any]]] = {}
         self._used_yahoo_quotes = False
         self._used_stale_cache = False
         super().__init__(
@@ -125,7 +126,7 @@ class MassiveDailyScanner(YahooDailyScanner):
         )
         snapshots = payload.get("tickers") or []
         allowed = set(memberships)
-        ranked: list[tuple[float, str]] = []
+        ranked: list[tuple[float, float, str]] = []
         latest_ms = 0
         for item in snapshots:
             symbol = str(item.get("ticker") or "")
@@ -133,12 +134,19 @@ class MassiveDailyScanner(YahooDailyScanner):
             price = self._number((item.get("lastTrade") or {}).get("p"), self._number(day.get("c")))
             volume = self._number(day.get("v"))
             change = self._number(item.get("todaysChangePerc")) / 100
-            if symbol in allowed and price >= 10 and price * volume >= 25_000_000 and change > 0:
-                ranked.append((change, symbol))
+            high = self._number(day.get("h"), price)
+            proximity_to_high = price / high if high > 0 else 0
+            if symbol in allowed and price >= 10 and price * volume >= 25_000_000 and change >= -0.02:
+                ranked.append((change, proximity_to_high, symbol))
             latest_ms = max(latest_ms, int(self._number(day.get("t"), self._number(item.get("updated")) / 1_000_000)))
         if not ranked:
             raise RuntimeError("Massive full-market snapshot returned no eligible universe gainers")
-        selected = [symbol for _, symbol in sorted(ranked, reverse=True)[:top_movers + 20]]
+        # Coarse snapshot-only pools keep the expensive history union bounded while
+        # retaining controlled put setups and extended call setups, not only gainers.
+        momentum = sorted(ranked, key=lambda value: (value[0], value[1]), reverse=True)[:top_movers]
+        controlled = sorted(ranked, key=lambda value: (abs(value[0] - 0.01), -value[1]))[:top_movers]
+        extended = sorted(ranked, key=lambda value: (value[0] + 0.02 * value[1]), reverse=True)[:top_movers]
+        selected = list(dict.fromkeys(symbol for _change, _proximity, symbol in momentum + controlled + extended))
         end = datetime.fromtimestamp(latest_ms / 1000, tz=timezone.utc).date() if latest_ms else date.today()
         requested = list(dict.fromkeys(selected + ["SPY", "QQQ"]))
         frames = {symbol: self._daily_history(symbol, end) for symbol in requested}
@@ -194,23 +202,34 @@ class MassiveDailyScanner(YahooDailyScanner):
         symbol = str(ticker)
         contract_type = "put" if strategy == "put_sell" else "call"
         strike_low, strike_high = (metrics.price * 0.72, metrics.price) if strategy == "put_sell" else (metrics.price * 0.92, metrics.price * (1.25 if strategy == "covered_call" else 1.15))
-        params = {
+        broad_minimum, broad_maximum = (5, 45) if contract_type == "put" else (5, 120)
+        broad_strike_low = metrics.price * (0.72 if contract_type == "put" else 0.92)
+        broad_strike_high = metrics.price * (1.0 if contract_type == "put" else 1.25)
+        rows_key = (symbol, contract_type, today, round(metrics.price, 2))
+        if rows_key not in self._option_rows_cache:
+            params = {
                 "contract_type": contract_type,
-                "expiration_date.gte": (today + timedelta(days=minimum)).isoformat(),
-                "expiration_date.lte": (today + timedelta(days=maximum)).isoformat(),
-                "strike_price.gte": f"{strike_low:.2f}", "strike_price.lte": f"{strike_high:.2f}",
+                "expiration_date.gte": (today + timedelta(days=broad_minimum)).isoformat(),
+                "expiration_date.lte": (today + timedelta(days=broad_maximum)).isoformat(),
+                "strike_price.gte": f"{broad_strike_low:.2f}", "strike_price.lte": f"{broad_strike_high:.2f}",
                 "limit": "250", "sort": "expiration_date", "order": "asc",
             }
-        rows = self._cached(
-            "massive_option_snapshot", {"symbol": symbol, "params": params}, self.option_ttl,
-            lambda: self.provider._all_results(f"/v3/snapshot/options/{symbol}", params, max_pages=4),
-        )
+            self._option_rows_cache[rows_key] = self._cached(
+                "massive_option_snapshot", {"symbol": symbol, "params": params}, self.option_ttl,
+                lambda: self.provider._all_results(f"/v3/snapshot/options/{symbol}", params, max_pages=8),
+            )
+        rows = self._option_rows_cache[rows_key]
         contracts: list[ScannerContract] = []
         atm_ivs: list[float] = []
         for item in rows:
             details, quote, day, greeks = item.get("details") or {}, item.get("last_quote") or {}, item.get("day") or {}, item.get("greeks") or {}
             strike = self._number(details.get("strike_price")); bid = self._number(quote.get("bid")); ask = self._number(quote.get("ask")); iv = self._number(item.get("implied_volatility"))
             expiration_raw = details.get("expiration_date")
+            if not expiration_raw or strike <= 0:
+                continue
+            expiration = date.fromisoformat(str(expiration_raw)); dte = (expiration - today).days; years = max(dte / 365, 1 / 365)
+            if not minimum <= dte <= maximum or not strike_low <= strike <= strike_high:
+                continue
             if expiration_raw and strike > 0 and (bid <= 0 or ask < bid):
                 fallback = self._fallback_quote(symbol, str(expiration_raw), contract_type, strike)
                 if fallback:
@@ -219,7 +238,6 @@ class MassiveDailyScanner(YahooDailyScanner):
                         day = {**day, "volume": fallback_volume}
             if not expiration_raw or min(strike, bid, ask, iv) <= 0 or ask < bid:
                 continue
-            expiration = date.fromisoformat(str(expiration_raw)); dte = (expiration - today).days; years = max(dte / 365, 1 / 365)
             option_type = "put" if strategy == "put_sell" else "call"
             model_delta, model_gamma, model_theta, model_vega = _option_greeks(metrics.price, strike, years, iv, self.risk_free_rate, option_type)
             delta = self._number(greeks.get("delta"), model_delta)

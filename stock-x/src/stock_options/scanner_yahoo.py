@@ -17,7 +17,7 @@ import pandas as pd
 from .indicators import ema, rsi
 from .iv_history import IVHistoryStore
 from .providers.yahoo import _normal_cdf
-from .scanner_models import OptionSetupMetrics, ScannerContract, ScannerResult, StockScanMetrics
+from .scanner_models import OptionSetupMetrics, PreparedScannerMarket, ScannerContract, ScannerResult, StockScanMetrics
 from .scanner_scoring import rank_scanner_candidates, score_scanner_candidate
 from .v2_scoring import evaluate_v2_candidate, rank_v2_candidates
 from .short_term_scoring import COVERED_CALL_HORIZONS, HORIZONS, LONG_CALL_HORIZONS, evaluate_short_term_candidate, horizon_spec, rank_short_term_candidates
@@ -126,6 +126,61 @@ class YahooDailyScanner:
         self.iv_store = iv_store or IVHistoryStore()
         self.risk_free_rate = risk_free_rate if risk_free_rate is not None else float(os.getenv("RISK_FREE_RATE", "0.045"))
         self.source_prefix = source_prefix
+        self._ticker_cache: dict[str, Any] = {}
+        self._option_chain_cache: dict[tuple[int, str], Any] = {}
+        self._earnings_cache: dict[tuple[int, date], int | None] = {}
+        self._dividend_cache: dict[tuple[int, date], tuple[int | None, float | None]] = {}
+
+    def prepare_market(self, universe: str = "combined", top_movers: int = 50) -> PreparedScannerMarket:
+        memberships = self.universe_loader(universe)
+        symbols = sorted(memberships)
+        # Fetch a wider preliminary pool once; strategy-specific discovery trims it below.
+        frames, market_date, benchmark_returns = self._load_market_frames(memberships, top_movers + 25)
+        metrics = tuple(
+            item
+            for symbol in symbols
+            if (item := self._metrics(symbol, memberships[symbol], frames.get(symbol, pd.DataFrame()), benchmark_returns)) is not None
+        )
+        return PreparedScannerMarket(
+            universe=universe,
+            memberships=memberships,
+            frames=frames,
+            market_date=market_date,
+            metrics=metrics,
+        )
+
+    @staticmethod
+    def _discovery_score(strategy: str, item: StockScanMetrics) -> float:
+        support_distance = max(0.0, (item.price - item.support) / item.price)
+        resistance_distance = max(0.0, (item.resistance - item.price) / item.price)
+        bollinger = item.bollinger_position or 0.0
+        if strategy == "put_sell":
+            trend = 1.0 if item.price >= item.ema200 else -1.0
+            controlled_move = max(0.0, 0.04 - abs(item.daily_change - 0.01))
+            rsi_quality = max(0.0, 1.0 - abs(item.rsi - 55.0) / 30.0)
+            return trend * 0.20 + controlled_move * 8 + rsi_quality * 0.15 - support_distance * 3 - item.gap_percent * 2
+        if strategy == "long_call":
+            ema_alignment = float(item.price > item.ema20 > item.ema50)
+            return item.daily_change * 5 + item.return_5d * 2 + item.relative_strength_20d + max(0.0, bollinger) * 0.04 + ema_alignment * 0.10
+        if strategy == "covered_call":
+            rsi_peak = max(0.0, 1.0 - abs(item.rsi - 65.0) / 25.0)
+            return item.daily_change * 2 + max(0.0, bollinger) * 0.12 + rsi_peak * 0.12 - resistance_distance * 2 - item.gap_percent
+        raise ValueError(f"Unsupported scanner strategy: {strategy}")
+
+    def discover(self, strategy: str, prepared: PreparedScannerMarket, limit: int = 50) -> tuple[StockScanMetrics, ...]:
+        if strategy not in {"put_sell", "long_call", "covered_call"}:
+            raise ValueError(f"Unsupported scanner strategy: {strategy}")
+        liquid = [
+            item for item in prepared.metrics
+            if item.average_dollar_volume >= 25_000_000
+            and item.daily_change >= (-0.01 if strategy == "put_sell" else 0.0)
+        ]
+        return tuple(sorted(liquid, key=lambda item: (self._discovery_score(strategy, item), item.average_dollar_volume), reverse=True)[:limit])
+
+    def _ticker(self, symbol: str) -> Any:
+        if symbol not in self._ticker_cache:
+            self._ticker_cache[symbol] = self.ticker_factory(symbol)
+        return self._ticker_cache[symbol]
 
     def _load_market_frames(
         self, memberships: dict[str, tuple[str, ...]], top_movers: int
@@ -264,7 +319,10 @@ class YahooDailyScanner:
         contracts: list[ScannerContract] = []
         atm_ivs: list[float] = []
         for expiration in expirations[:3]:
-            chain = ticker.option_chain(expiration.isoformat())
+            chain_key = (id(ticker), expiration.isoformat())
+            if chain_key not in self._option_chain_cache:
+                self._option_chain_cache[chain_key] = ticker.option_chain(expiration.isoformat())
+            chain = self._option_chain_cache[chain_key]
             frame = chain.puts if strategy == "put_sell" else chain.calls
             years = max((expiration - today).days / 365, 1 / 365)
             for row in frame.itertuples(index=False):
@@ -335,7 +393,7 @@ class YahooDailyScanner:
             relative_volume=round(float(current["Volume"]) / average_volume, 4) if average_volume > 0 else 0,
         )
 
-    def scan(self, strategy: str, universe: str = "combined", top_movers: int = 50, candidate_limit: int = 25, *, version: str = "v1", horizon: str = "standard", covered_call_yield_cap: float = 0.25) -> ScannerResult:
+    def scan(self, strategy: str, universe: str = "combined", top_movers: int = 50, candidate_limit: int = 25, *, version: str = "v1", horizon: str = "standard", covered_call_yield_cap: float = 0.25, prepared: PreparedScannerMarket | None = None, discovery: tuple[StockScanMetrics, ...] | None = None) -> ScannerResult:
         if strategy not in {"put_sell", "long_call", "covered_call"}:
             raise ValueError(f"Unsupported scanner strategy: {strategy}")
         if version not in {"v1", "v2", "v3", "short_term"}:
@@ -348,13 +406,13 @@ class YahooDailyScanner:
             raise ValueError("v3 is available only for covered_call")
         if strategy == "covered_call" and version not in {"short_term", "v3"}:
             raise ValueError("covered_call is available only with --version short_term or v3")
-        memberships = self.universe_loader(universe)
-        symbols = sorted(memberships)
-        frames, market_date, benchmark_returns = self._load_market_frames(memberships, top_movers)
-        metrics = [item for symbol in symbols if (item := self._metrics(symbol, memberships[symbol], frames[symbol], benchmark_returns)) is not None]
-        liquid = [item for item in metrics if item.average_dollar_volume >= 25_000_000 and item.daily_change > 0]
-        movers = sorted(liquid, key=lambda item: item.daily_change, reverse=True)[:top_movers]
-        today = market_date
+        prepared = prepared or self.prepare_market(universe, top_movers)
+        if prepared.universe != universe:
+            raise ValueError(f"Prepared market is for {prepared.universe}, not {universe}")
+        symbols = sorted(prepared.memberships)
+        frames = prepared.frames
+        movers = discovery if discovery is not None else self.discover(strategy, prepared, top_movers)
+        today = prepared.market_date
         candidates = []
         near_misses = []
         failures: list[str] = []
@@ -362,15 +420,21 @@ class YahooDailyScanner:
         evaluated_symbols = 0
         for item in movers:
             try:
-                ticker = self.ticker_factory(item.symbol)
+                ticker = self._ticker(item.symbol)
                 contracts, atm_iv = self._contracts(ticker, item, strategy, today, version=version, horizon=horizon)
                 if not contracts or atm_iv is None:
                     continue
                 evaluated_symbols += 1
                 self.iv_store.record(item.symbol, today, atm_iv, source="scanner_live_chain")
                 stats = self.iv_store.stats(item.symbol, today)
-                earnings = self._earnings_in_days(ticker, today)
-                ex_dividend, dividend_amount = self._dividend_info(ticker, today) if strategy == "covered_call" else (None, None)
+                earnings_key = (id(ticker), today)
+                if earnings_key not in self._earnings_cache:
+                    self._earnings_cache[earnings_key] = self._earnings_in_days(ticker, today)
+                earnings = self._earnings_cache[earnings_key]
+                dividend_key = (id(ticker), today)
+                if strategy == "covered_call" and dividend_key not in self._dividend_cache:
+                    self._dividend_cache[dividend_key] = self._dividend_info(ticker, today)
+                ex_dividend, dividend_amount = self._dividend_cache.get(dividend_key, (None, None)) if strategy == "covered_call" else (None, None)
                 if version == "v3":
                     evaluations = [
                         evaluate_covered_call_v3_candidate(
@@ -472,7 +536,7 @@ class YahooDailyScanner:
             universe=universe,
             source=f"{self.source_prefix}_{version}_{horizon}" if version in {"short_term", "v3"} else f"{self.source_prefix}_{version}",
             generated_at=datetime.now(timezone.utc),
-            market_date=market_date,
+            market_date=prepared.market_date,
             universe_size=len(symbols),
             discovery_count=len(movers),
             evaluated_count=evaluated_symbols,

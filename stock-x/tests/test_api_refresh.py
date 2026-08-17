@@ -1,5 +1,6 @@
 import unittest
 import sys
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -51,10 +52,24 @@ class ScannerRefreshMetadataTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertEqual(command[:3], [sys.executable, "-m", "stock_options.cli"])
+        self.assertEqual(command[3], "scan-matrix")
+        self.assertEqual(run.call_count, 1)
 
     def test_monthly_covered_call_routes_to_v3_snapshot(self):
         self.assertEqual(api._scanner_variant("v3", "monthly"), "v3_monthly")
         self.assertEqual(api._scanner_variant("short_term", "weekly"), "weekly")
+
+    def test_partial_matrix_refresh_reports_failed_horizon_after_saving_others(self):
+        completed = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({
+            "failed": 1,
+            "results": [
+                {"strategy": "put_sell", "horizon": "weekly", "status": "failed"},
+                {"strategy": "put_sell", "horizon": "biweekly", "status": "saved"},
+            ],
+        }))
+        with patch.object(api.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "put_sell/weekly"):
+                api._run_scanner_refresh()
 
 
 if __name__ == "__main__":
