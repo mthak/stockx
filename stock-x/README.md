@@ -34,7 +34,9 @@ stock-options scan --strategy both --universe combined --top-movers 50 --limit 2
 ```
 
 The dashboard's Standard horizon uses the V2 gate model. Weekly, biweekly,
-monthly, and long-term tabs use the horizon-specific `short_term` gate model.
+monthly, and long-term tabs use the horizon-specific `short_term` gate model,
+except monthly covered calls, which use the Massive-validated V3 model with a
+25% annualized-yield score cap.
 V1 remains available only for explicit comparison and is not used by the
 dashboard. `./run.sh start` refreshes the Standard, Weekly, and Biweekly
 sell-put snapshots before starting the API and dashboard.
@@ -48,6 +50,10 @@ stock-options scan --version v2 --strategy both --universe combined --top-movers
 V2 methodology and data-quality rules are documented in [`docs/V2_Options_Engine_Strategy.md`](docs/V2_Options_Engine_Strategy.md).
 
 Weekly and biweekly cash-secured-put/covered-call research is documented in [`docs/Weekly_Biweekly_Wheel_Strategy.md`](docs/Weekly_Biweekly_Wheel_Strategy.md).
+
+The experimental covered-call V3 ranking model, annualized-yield normalization,
+and display economics are documented in
+[`docs/Covered_Call_V3_Strategy.md`](docs/Covered_Call_V3_Strategy.md).
 
 The scan loads current S&P 500 and Nasdaq-100 constituents, uses Massive's full-market stock snapshot for discovery, loads Massive aggregate history for the leading movers, and evaluates Massive option-chain snapshots. If the Massive plan omits live option quotes, Yahoo supplies only bid/ask; if Massive fails entirely, the complete scan falls back to Yahoo. Cached snapshots are written under `data/scanner/`. Run it once after reliable closing data is available each market day. Every strategy view supports Top 10/20/25 and shows Delta, Gamma, daily Theta, IV, liquidity, and gate status for each displayed contract.
 
@@ -84,7 +90,6 @@ The API listens on `http://127.0.0.1:8000` by default. When `MASSIVE_API_KEY` is
 ```bash
 cd web
 cp .env.example .env.local
-# Edit .env.local and set MASSIVE_API_KEY. Never commit this file.
 PATH=/Users/mathakkar/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/opt/homebrew/bin:/usr/bin:/bin npm run dev
 ```
 
@@ -113,5 +118,19 @@ Weekly, and Biweekly views; covered calls support Weekly, Biweekly, and Monthly 
 `./run.sh start`, `./run.sh restart`, and `./run.sh scan-all` generate all eleven
 strategy/horizon snapshots before serving the dashboard. The API then checks the
 complete set every ten minutes and refreshes it when stale.
+
+## Docker and AWS Lightsail
+
+The production stack has separate API and dashboard images. The Massive API key
+is supplied to the API container at runtime and is never copied into an image.
+
+```bash
+docker compose up --build
+```
+
+For Lightsail Container Service image publishing, runtime configuration, custom
+domain, and HTTPS steps, see
+[`infra/lightsail/README.md`](infra/lightsail/README.md). The deployment helper is
+`./scripts/deploy-lightsail.sh`.
 
 This project is a quantitative decision-support tool, not financial advice.

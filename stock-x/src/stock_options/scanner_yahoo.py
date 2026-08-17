@@ -21,6 +21,7 @@ from .scanner_models import OptionSetupMetrics, ScannerContract, ScannerResult, 
 from .scanner_scoring import rank_scanner_candidates, score_scanner_candidate
 from .v2_scoring import evaluate_v2_candidate, rank_v2_candidates
 from .short_term_scoring import COVERED_CALL_HORIZONS, HORIZONS, LONG_CALL_HORIZONS, evaluate_short_term_candidate, horizon_spec, rank_short_term_candidates
+from .covered_call_v3 import evaluate_covered_call_v3_candidate
 
 UniverseLoader = Callable[[str], dict[str, tuple[str, ...]]]
 
@@ -245,7 +246,7 @@ class YahooDailyScanner:
             return None, None
 
     def _contracts(self, ticker: Any, metrics: StockScanMetrics, strategy: str, today: date, *, version: str = "v1", horizon: str = "standard") -> tuple[list[ScannerContract], float | None]:
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             minimum, maximum, target = horizon_spec(strategy, horizon)
         elif strategy == "put_sell":
             minimum, maximum, target = 25, 45, 31
@@ -334,17 +335,19 @@ class YahooDailyScanner:
             relative_volume=round(float(current["Volume"]) / average_volume, 4) if average_volume > 0 else 0,
         )
 
-    def scan(self, strategy: str, universe: str = "combined", top_movers: int = 50, candidate_limit: int = 25, *, version: str = "v1", horizon: str = "standard") -> ScannerResult:
+    def scan(self, strategy: str, universe: str = "combined", top_movers: int = 50, candidate_limit: int = 25, *, version: str = "v1", horizon: str = "standard", covered_call_yield_cap: float = 0.25) -> ScannerResult:
         if strategy not in {"put_sell", "long_call", "covered_call"}:
             raise ValueError(f"Unsupported scanner strategy: {strategy}")
-        if version not in {"v1", "v2", "short_term"}:
+        if version not in {"v1", "v2", "v3", "short_term"}:
             raise ValueError(f"Unsupported scanner version: {version}")
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
             if horizon not in valid_horizons:
                 raise ValueError(f"Unsupported short-term {strategy} horizon: {horizon}")
-        if strategy == "covered_call" and version != "short_term":
-            raise ValueError("covered_call is available only with --version short_term")
+        if version == "v3" and strategy != "covered_call":
+            raise ValueError("v3 is available only for covered_call")
+        if strategy == "covered_call" and version not in {"short_term", "v3"}:
+            raise ValueError("covered_call is available only with --version short_term or v3")
         memberships = self.universe_loader(universe)
         symbols = sorted(memberships)
         frames, market_date, benchmark_returns = self._load_market_frames(memberships, top_movers)
@@ -368,7 +371,31 @@ class YahooDailyScanner:
                 stats = self.iv_store.stats(item.symbol, today)
                 earnings = self._earnings_in_days(ticker, today)
                 ex_dividend, dividend_amount = self._dividend_info(ticker, today) if strategy == "covered_call" else (None, None)
-                if version == "short_term":
+                if version == "v3":
+                    evaluations = [
+                        evaluate_covered_call_v3_candidate(
+                            horizon, item, contract, iv_rank=stats.rank,
+                            iv_percentile=stats.percentile, iv_history_samples=stats.samples,
+                            earnings_in_days=earnings,
+                            ex_dividend_in_days=ex_dividend, dividend_amount=dividend_amount,
+                            annualized_yield_cap=covered_call_yield_cap,
+                        )
+                        for contract in contracts
+                    ]
+                    for evaluation in evaluations:
+                        gate_rejections.update(evaluation.candidate.gate_failures)
+                    passed = [evaluation.candidate for evaluation in evaluations if evaluation.passed]
+                    if passed:
+                        candidates.append(max(passed, key=lambda candidate: candidate.score))
+                    elif evaluations:
+                        near_misses.append(min(
+                            (evaluation.candidate for evaluation in evaluations),
+                            key=lambda candidate: (
+                                len(candidate.gate_failures), -candidate.score,
+                                candidate.contract.spread_ratio, -candidate.contract.open_interest,
+                            ),
+                        ))
+                elif version == "short_term":
                     evaluations = [
                         evaluate_short_term_candidate(
                             strategy, horizon, item, contract, iv_rank=stats.rank,
@@ -429,7 +456,7 @@ class YahooDailyScanner:
                     ))
             except Exception as error:
                 failures.append(f"{item.symbol}: {str(error)[:120]}")
-        ranked = rank_short_term_candidates(candidates, candidate_limit) if version == "short_term" else rank_v2_candidates(candidates, candidate_limit) if version == "v2" else rank_scanner_candidates(candidates, candidate_limit)
+        ranked = rank_short_term_candidates(candidates, candidate_limit) if version in {"short_term", "v3"} else rank_v2_candidates(candidates, candidate_limit) if version == "v2" else rank_scanner_candidates(candidates, candidate_limit)
         watchlist = tuple(
             replace(candidate, rank=index + 1)
             for index, candidate in enumerate(sorted(
@@ -443,7 +470,7 @@ class YahooDailyScanner:
         return ScannerResult(
             strategy=strategy,
             universe=universe,
-            source=f"{self.source_prefix}_{version}_{horizon}" if version == "short_term" else f"{self.source_prefix}_{version}",
+            source=f"{self.source_prefix}_{version}_{horizon}" if version in {"short_term", "v3"} else f"{self.source_prefix}_{version}",
             generated_at=datetime.now(timezone.utc),
             market_date=market_date,
             universe_size=len(symbols),

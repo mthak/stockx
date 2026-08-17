@@ -17,6 +17,7 @@ from .scanner_scoring import score_scanner_candidate
 from .scanner_yahoo import YahooDailyScanner, load_index_universe
 from .v2_scoring import evaluate_v2_candidate
 from .short_term_scoring import COVERED_CALL_HORIZONS, HORIZONS, LONG_CALL_HORIZONS, LONG_CALL_TIME_EXITS, evaluate_short_term_candidate, horizon_spec
+from .covered_call_v3 import evaluate_covered_call_v3_candidate
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class BacktestResult:
     rebalance_sessions: int
     target_dte: int
     volatility_multiplier: float
+    covered_call_yield_cap_percent: float | None
     exit_policy: str
     signal_count: int
     trade_count: int
@@ -192,6 +194,7 @@ class HistoricalOptionsBacktester:
         time_exit_dte: int | None = None,
         version: str = "v1",
         horizon: str = "standard",
+        covered_call_yield_cap: float = 0.20,
     ) -> BacktestResult:
         if strategy not in {"put_sell", "long_call", "covered_call"}:
             raise ValueError(f"Unsupported strategy: {strategy}")
@@ -201,16 +204,20 @@ class HistoricalOptionsBacktester:
             raise ValueError("Backtest counts must be positive")
         if exit_policy not in {"expiry", "managed"}:
             raise ValueError(f"Unsupported exit policy: {exit_policy}")
-        if version not in {"v1", "v2", "short_term"}:
+        if version not in {"v1", "v2", "v3", "short_term"}:
             raise ValueError(f"Unsupported strategy version: {version}")
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
             if horizon not in valid_horizons:
                 raise ValueError(f"Unsupported short-term {strategy} horizon: {horizon}")
-        if strategy == "covered_call" and version != "short_term":
-            raise ValueError("covered_call is available only in the short_term engine")
+        if version == "v3" and strategy != "covered_call":
+            raise ValueError("v3 is available only for covered_call")
+        if covered_call_yield_cap <= 0:
+            raise ValueError("Covered-call annualized yield cap must be positive")
+        if strategy == "covered_call" and version not in {"short_term", "v3"}:
+            raise ValueError("covered_call is available only in the short_term or v3 engine")
 
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             target_dte = horizon_spec(strategy, horizon)[2]
             target_delta = -0.20 if strategy == "put_sell" else 0.22 if strategy == "covered_call" else 0.625
         else:
@@ -222,7 +229,7 @@ class HistoricalOptionsBacktester:
         time_exit_dte = time_exit_dte if time_exit_dte is not None else (
             LONG_CALL_TIME_EXITS[horizon]
             if version == "short_term" and strategy == "long_call"
-            else 2 if version == "short_term"
+            else 2 if version in {"short_term", "v3"}
             else 7 if strategy == "put_sell"
             else 21 if version == "v2"
             else 14
@@ -295,12 +302,21 @@ class HistoricalOptionsBacktester:
                     iv=round(iv, 6),
                     open_interest=2000,
                     volume=250,
-                    spread_ratio=0.015 if version == "short_term" and strategy == "long_call" else 0.04 if version == "short_term" else 0.08,
+                    spread_ratio=0.015 if version == "short_term" and strategy == "long_call" else 0.04 if version in {"short_term", "v3"} else 0.08,
                     dte=target_dte,
                     breakeven=round(strike - theoretical if strategy == "put_sell" else item.price - theoretical if strategy == "covered_call" else strike + theoretical, 4),
                     return_on_cash=round(theoretical / (strike if strategy == "put_sell" else item.price) * 100, 3) if strategy in {"put_sell", "covered_call"} else None,
                 )
-                if version == "short_term":
+                if version == "v3":
+                    evaluation = evaluate_covered_call_v3_candidate(
+                        horizon, item, contract, iv_rank=None, iv_percentile=None,
+                        iv_history_samples=0, earnings_in_days=None,
+                        annualized_yield_cap=covered_call_yield_cap,
+                    )
+                    if not evaluation.passed:
+                        continue
+                    candidate = evaluation.candidate
+                elif version == "short_term":
                     evaluation = evaluate_short_term_candidate(
                         strategy, horizon, item, contract, iv_rank=None, iv_percentile=None,
                         iv_history_samples=0, earnings_in_days=None,
@@ -430,10 +446,11 @@ class HistoricalOptionsBacktester:
             warnings.append("No completed trades were produced for the requested period.")
 
         assumptions = (
-            f"Strategy gates and scoring use {version}{f' ({horizon})' if version == 'short_term' else ''}.",
+            f"Strategy gates and scoring use {version}{f' ({horizon})' if version in {'short_term', 'v3'} else ''}.",
             "Signals use only data available at each signal close; entry occurs at the next session open.",
             f"The current constituent list is used for the full period, creating survivorship bias.",
             f"Options are synthetic: {target_delta:.3f} target delta, {target_dte} DTE, Black-Scholes pricing, and trailing 20-day realized volatility times {volatility_multiplier:.2f}.",
+            *((f"Covered-call V3 annualized premium-yield score reaches its 10-point cap at {covered_call_yield_cap:.1%}.",) if version == "v3" else ()),
             (
                 f"Managed put exits use a {profit_target:.0%} profit target, close below strike/support structural exit, and {time_exit_dte}-DTE time exit; no option-premium stop."
                 if exit_policy == "managed" and version == "v2" and strategy == "put_sell"
@@ -459,6 +476,7 @@ class HistoricalOptionsBacktester:
             rebalance_sessions=rebalance_sessions,
             target_dte=target_dte,
             volatility_multiplier=round(volatility_multiplier, 4),
+            covered_call_yield_cap_percent=round(covered_call_yield_cap * 100, 3) if version == "v3" else None,
             exit_policy=exit_policy,
             signal_count=len(cohort_records),
             trade_count=len(trades),
@@ -480,8 +498,9 @@ class HistoricalOptionsBacktester:
         directory = Path(output_dir or os.getenv("BACKTEST_DATA_DIR", "data/backtest"))
         directory.mkdir(parents=True, exist_ok=True)
         iv_label = str(result.volatility_multiplier).replace(".", "p")
-        horizon_label = f"_{result.horizon}" if result.strategy_version == "short_term" else ""
-        stem = f"{result.strategy}_{result.strategy_version}{horizon_label}_{result.universe}_{result.start_date}_{result.end_date}_top{result.top_candidates}_{result.exit_policy}_ivx{iv_label}"
+        horizon_label = f"_{result.horizon}" if result.strategy_version in {"short_term", "v3"} else ""
+        yield_label = f"_yieldcap{str(result.covered_call_yield_cap_percent).replace('.', 'p')}" if result.strategy_version == "v3" else ""
+        stem = f"{result.strategy}_{result.strategy_version}{horizon_label}_{result.universe}_{result.start_date}_{result.end_date}_top{result.top_candidates}_{result.exit_policy}_ivx{iv_label}{yield_label}"
         json_path = directory / f"{stem}.json"
         csv_path = directory / f"{stem}.csv"
         json_path.write_text(json.dumps(asdict(result), default=self._serialize, indent=2), encoding="utf-8")

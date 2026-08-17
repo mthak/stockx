@@ -83,6 +83,9 @@ class ScannerCandidate:
     setup: OptionSetupMetrics | None = None
     ex_dividend_in_days: int | None = None
     dividend_amount: float | None = None
+    annualized_premium_yield_percent: float | None = None
+    return_if_called_percent: float | None = None
+    mark_to_market_breakeven: float | None = None
 
 
 @dataclass(frozen=True)

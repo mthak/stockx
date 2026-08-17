@@ -88,6 +88,19 @@ class BacktestTests(unittest.TestCase):
         self.assertGreater(result.trade_count, 0)
         self.assertTrue(all(trade.strategy == "covered_call" for trade in result.trades))
 
+    def test_v3_covered_call_uses_horizon_and_distinct_strategy_version(self):
+        tester = HistoricalOptionsBacktester(download=self._download, universe_loader=self._universe, risk_free_rate=0.04)
+        result = tester.run(
+            "covered_call", start=date(2024, 1, 2), end=date(2025, 1, 31),
+            top_movers=10, top_candidates=5, rebalance_sessions=10,
+            version="v3", horizon="biweekly", exit_policy="expiry",
+        )
+
+        self.assertEqual(result.strategy_version, "v3")
+        self.assertEqual(result.horizon, "biweekly")
+        self.assertEqual(result.target_dte, 14)
+        self.assertGreater(result.trade_count, 0)
+
     def test_short_term_monthly_long_call_uses_horizon_and_managed_risk_rules(self):
         tester = HistoricalOptionsBacktester(download=self._download, universe_loader=self._universe, risk_free_rate=0.04)
         result = tester.run(

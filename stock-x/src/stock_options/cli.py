@@ -15,7 +15,7 @@ from .iv_history import IVHistoryStore
 from .massive_iv_backfill import MassiveIVBackfiller
 from .historical_options import MassiveHistoricalOptionsSource
 from .massive_reprice import MassiveHistoricalRepricer
-from .flatfile_reprice import MassiveFlatFileRepricer, MassiveFlatFileStore
+from .flatfile_reprice import MassiveFlatFileRepricer, MassiveFlatFileStore, MassiveStockFlatFileStore
 from .providers import MassiveDataProvider, TradierDataProvider, YahooFinanceDataProvider
 from .scanner_store import ScannerSnapshotStore
 from .scanner_yahoo import YahooDailyScanner
@@ -46,9 +46,10 @@ def main() -> None:
     scan.add_argument("--universe", default="combined", choices=("combined", "sp500", "nasdaq100"))
     scan.add_argument("--top-movers", type=int, default=50)
     scan.add_argument("--limit", type=int, default=25)
-    scan.add_argument("--version", default="v1", choices=("v1", "v2", "short_term"), help="Strategy gate/scoring version")
+    scan.add_argument("--version", default="v1", choices=("v1", "v2", "v3", "short_term"), help="Strategy gate/scoring version; v3 is covered-call only")
     scan.add_argument("--horizon", default="standard", choices=("standard", "weekly", "biweekly", "monthly", "long_term"), help="Expiration horizon for short_term scans")
     scan.add_argument("--provider", default="auto", choices=("auto", "massive", "yahoo"), help="Scanner feed; auto prefers Massive and falls back to Yahoo")
+    scan.add_argument("--covered-call-yield-cap", type=float, default=float(os.getenv("COVERED_CALL_V3_YIELD_CAP_PERCENT", "25")), help="Annualized yield percentage receiving all 10 V3 income points")
     backtest = subparsers.add_parser("backtest", help="Backtest top-ranked puts and calls with transparent proxy option prices")
     backtest.add_argument("--strategy", default="both", choices=("put_sell", "long_call", "covered_call", "both", "wheel"))
     backtest.add_argument("--universe", default="combined", choices=("combined", "sp500", "nasdaq100"))
@@ -60,12 +61,14 @@ def main() -> None:
     backtest.add_argument("--put-iv-multiplier", type=float, default=1.15)
     backtest.add_argument("--call-iv-multiplier", type=float, default=1.05)
     backtest.add_argument("--exit-policy", default="both", choices=("expiry", "managed", "both"))
-    backtest.add_argument("--version", default="v1", choices=("v1", "v2", "short_term"), help="Strategy gate/scoring version")
+    backtest.add_argument("--version", default="v1", choices=("v1", "v2", "v3", "short_term"), help="Strategy gate/scoring version; v3 is covered-call only")
     backtest.add_argument("--horizon", default="standard", choices=("standard", "weekly", "biweekly", "monthly", "long_term"), help="Expiration horizon for short_term tests")
+    backtest.add_argument("--covered-call-yield-cap", type=float, default=float(os.getenv("COVERED_CALL_V3_YIELD_CAP_PERCENT", "25")), help="Annualized yield percentage receiving all 10 V3 income points")
     reprice = subparsers.add_parser("reprice-massive", help="Replace proxy option prices in a backtest report with Massive historical OHLC")
     reprice.add_argument("report")
     reprice.add_argument("--exit-policy", default="both", choices=("expiry", "managed", "both"))
     reprice.add_argument("--max-trades", type=int)
+    reprice.add_argument("--target-matches", type=int, help="Stop after this many contracts match the historical gates")
     reprice.add_argument("--request-interval", type=float, default=0.25)
     reprice.add_argument("--output-dir", default="data/backtest/actual")
     reprice.add_argument("--source", default="flatfiles", choices=("flatfiles", "rest"))
@@ -74,7 +77,11 @@ def main() -> None:
     cache_status = subparsers.add_parser("cache-status", help="Show the persistent local Massive OPRA cache")
     args = parser.parse_args()
     if args.command == "cache-status":
-        print(json.dumps({"flatfiles": MassiveFlatFileStore().cache_status(), "scanner": JsonDiskCache().status()}, indent=2))
+        print(json.dumps({
+            "option_flatfiles": MassiveFlatFileStore().cache_status(),
+            "stock_flatfiles": MassiveStockFlatFileStore().cache_status(),
+            "scanner": JsonDiskCache().status(),
+        }, indent=2))
         return
     if args.command == "backfill-iv":
         provider = MassiveDataProvider(minimum_interval_seconds=args.request_interval, rate_limit_retries=4)
@@ -94,7 +101,11 @@ def main() -> None:
             for provider_name in provider_names:
                 try:
                     scanner = MassiveDailyScanner() if provider_name == "massive" else YahooDailyScanner()
-                    attempt = scanner.scan(strategy, universe=args.universe, top_movers=args.top_movers, candidate_limit=args.limit, version=args.version, horizon=args.horizon)
+                    attempt = scanner.scan(
+                        strategy, universe=args.universe, top_movers=args.top_movers,
+                        candidate_limit=args.limit, version=args.version, horizon=args.horizon,
+                        covered_call_yield_cap=args.covered_call_yield_cap / 100,
+                    )
                     if attempt.discovery_count == 0 or attempt.evaluated_count == 0:
                         raise RuntimeError("no usable discovery or option-chain data")
                     result = attempt
@@ -105,7 +116,7 @@ def main() -> None:
                 raise RuntimeError(
                     "All scanner providers failed; existing snapshot was preserved. " + "; ".join(errors)
                 )
-            variant = args.horizon if args.version == "short_term" else "v2" if args.version == "v2" else None
+            variant = f"v3_{args.horizon}" if args.version == "v3" else args.horizon if args.version == "short_term" else "v2" if args.version == "v2" else None
             output = store.save_result(result, strategy, args.universe, variant)
             print(json.dumps({"strategy": strategy, "version": args.version, "horizon": args.horizon, "provider": result.source, "provider_failures": errors, "universe": args.universe, "market_date": result.market_date, "universe_size": result.universe_size, "movers": result.discovery_count, "evaluated": result.evaluated_count, "candidates": len(result.candidates), "watchlist": len(result.watchlist), "gate_rejections": result.gate_rejections, "output": str(output)}, default=_json_default, indent=2))
         return
@@ -118,10 +129,10 @@ def main() -> None:
                 and (args.trade_end is None or date.fromisoformat(trade["entry_date"]) <= args.trade_end)
             ]
         historical_source = MassiveHistoricalOptionsSource(MassiveDataProvider(minimum_interval_seconds=args.request_interval, rate_limit_retries=4))
-        repricer = MassiveFlatFileRepricer(MassiveFlatFileStore(), historical_source) if args.source == "flatfiles" else MassiveHistoricalRepricer(historical_source)
+        repricer = MassiveFlatFileRepricer(MassiveFlatFileStore(), historical_source, MassiveStockFlatFileStore()) if args.source == "flatfiles" else MassiveHistoricalRepricer(historical_source)
         policies = ("expiry", "managed") if args.exit_policy == "both" else (args.exit_policy,)
         for policy in policies:
-            result = repricer.reprice(payload, exit_policy=policy, max_trades=args.max_trades)
+            result = repricer.reprice(payload, exit_policy=policy, max_trades=args.max_trades, target_matches=args.target_matches) if args.source == "flatfiles" else repricer.reprice(payload, exit_policy=policy, max_trades=args.max_trades)
             stem = Path(args.report).stem
             date_suffix = f"_{args.trade_start or 'begin'}_{args.trade_end or 'end'}" if args.trade_start or args.trade_end else ""
             output = Path(args.output_dir) / f"{stem}{date_suffix}_massive_{policy}.json"
@@ -153,6 +164,7 @@ def main() -> None:
                     exit_policy=policy,
                     version=args.version,
                     horizon=args.horizon,
+                    covered_call_yield_cap=args.covered_call_yield_cap / 100,
                 )
                 json_path, csv_path = backtester.save(result)
                 print(json.dumps({
@@ -163,6 +175,7 @@ def main() -> None:
                     "signals": result.signal_count,
                     "trades": result.trade_count,
                     "volatility_multiplier": result.volatility_multiplier,
+                    "covered_call_yield_cap_percent": result.covered_call_yield_cap_percent,
                     "exit_policy": result.exit_policy,
                     "win_rate_percent": result.win_rate_percent,
                     "average_trade_return_percent": result.average_trade_return_percent,

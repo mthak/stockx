@@ -40,6 +40,23 @@ class FakeV2PutSource:
         )
 
 
+class FakeCoveredCallSource:
+    def contracts(self, *args, **kwargs):
+        return (HistoricalOptionContract("O:COVERED", "TEST", "call", 110, date(2024, 2, 2)),)
+
+    def daily_bars(self, contract, start, end):
+        return (
+            HistoricalOptionBar(date(2024, 1, 3), 1.2, 1.3, 1.1, 1.2, 2000),
+            HistoricalOptionBar(date(2024, 2, 2), 0.1, 0.2, 0.05, 0.1, 1000),
+        )
+
+    def underlying_daily_bars(self, symbol, start, end, **kwargs):
+        return (
+            HistoricalOptionBar(date(2024, 1, 2), 99, 101, 98, 100, 9000),
+            HistoricalOptionBar(date(2024, 1, 3), 100, 101, 99, 100, 10000),
+            HistoricalOptionBar(date(2024, 2, 2), 105, 106, 104, 105, 12000),
+        )
+
 class MassiveRepriceTests(unittest.TestCase):
     def test_reprices_actual_bar_and_managed_profit_target(self):
         payload = {
@@ -67,6 +84,26 @@ class MassiveRepriceTests(unittest.TestCase):
         self.assertEqual(result.repriced_trades, 1)
         self.assertEqual(result.trades[0].exit_reason, "structural_break")
         self.assertEqual(result.trades[0].exit_date, date(2024, 1, 8))
+
+    def test_v3_covered_call_uses_stock_and_short_option_pnl(self):
+        payload = {
+            "strategy": "covered_call", "strategy_version": "v3", "horizon": "monthly",
+            "rebalance_sessions": 5, "target_dte": 35, "volatility_multiplier": 1.15,
+            "trades": [{
+                "strategy": "covered_call", "symbol": "TEST", "signal_date": "2024-01-02",
+                "entry_date": "2024-01-03", "exit_date": "2024-02-02",
+                "expiration_date": "2024-02-02", "strike": 110, "entry_spot": 100,
+                "implied_volatility": 0.25,
+            }],
+        }
+        result = MassiveHistoricalRepricer(FakeCoveredCallSource()).reprice(payload, "expiry")
+        self.assertEqual(result.repriced_trades, 1, result.warnings)
+        trade = result.trades[0]
+        self.assertEqual(trade.entry_spot, 100)
+        self.assertEqual(trade.exit_spot, 105)
+        self.assertAlmostEqual(trade.entry_price, 1.17)
+        self.assertAlmostEqual(trade.exit_price, 0.1025)
+        self.assertAlmostEqual(trade.return_percent, 6.0545, places=3)
 
 
 if __name__ == "__main__":

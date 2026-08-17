@@ -183,7 +183,7 @@ class MassiveDailyScanner(YahooDailyScanner):
         return None, None
 
     def _contracts(self, ticker: Any, metrics: StockScanMetrics, strategy: str, today: date, *, version: str = "v1", horizon: str = "standard") -> tuple[list[ScannerContract], float | None]:
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             minimum, maximum, _target = horizon_spec(strategy, horizon)
         elif strategy == "put_sell":
             minimum, maximum = 25, 45

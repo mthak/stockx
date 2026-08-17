@@ -22,6 +22,7 @@ load_dotenv()
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 SCANNER_REFRESH_SECONDS = int(os.getenv("SCANNER_REFRESH_SECONDS", "600"))
+SCANNER_AUTO_REFRESH = os.getenv("SCANNER_AUTO_REFRESH", "true").lower() in {"1", "true", "yes"}
 SCANNER_REFRESH_MATRIX = (
     ("put_sell", "v2", "standard"),
     ("put_sell", "short_term", "weekly"),
@@ -33,7 +34,7 @@ SCANNER_REFRESH_MATRIX = (
     ("long_call", "short_term", "long_term"),
     ("covered_call", "short_term", "weekly"),
     ("covered_call", "short_term", "biweekly"),
-    ("covered_call", "short_term", "monthly"),
+    ("covered_call", "v3", "monthly"),
 )
 _scanner_refresh_task: asyncio.Task[None] | None = None
 _scanner_scheduler_task: asyncio.Task[None] | None = None
@@ -44,10 +45,16 @@ app = FastAPI(title="StockX Market API", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001", "http://127.0.0.1:3001"], allow_methods=["GET"], allow_headers=["*"])
 
 
+def _scanner_variant(version: str, horizon: str) -> str:
+    if version == "v3":
+        return f"v3_{horizon}"
+    return horizon if version == "short_term" else "v2"
+
+
 def _scanner_snapshot_times() -> list[datetime]:
     store = ScannerSnapshotStore()
     snapshots = tuple(
-        store.load(strategy, "combined", horizon if version == "short_term" else "v2")
+        store.load(strategy, "combined", _scanner_variant(version, horizon))
         for strategy, version, horizon in SCANNER_REFRESH_MATRIX
     )
     values: list[datetime] = []
@@ -79,7 +86,7 @@ def _scanner_refresh_metadata() -> dict[str, Any]:
 def _run_scanner_refresh() -> None:
     for strategy, version, horizon in SCANNER_REFRESH_MATRIX:
         result = subprocess.run(
-            [sys.executable, "-m", "stock_options.cli", "scan", "--provider", "auto", "--version", version, "--strategy", strategy, "--horizon", horizon, "--universe", "combined", "--top-movers", "50", "--limit", "25"],
+            [sys.executable, "-m", "stock_options.cli", "scan", "--provider", "auto", "--version", version, "--strategy", strategy, "--horizon", horizon, "--universe", "combined", "--top-movers", "50", "--limit", "25", "--covered-call-yield-cap", "25"],
             cwd=PROJECT_DIR, capture_output=True, text=True, timeout=600,
         )
         if result.returncode:
@@ -114,7 +121,8 @@ async def _scanner_scheduler() -> None:
 @app.on_event("startup")
 async def start_scanner_scheduler() -> None:
     global _scanner_scheduler_task
-    _scanner_scheduler_task = asyncio.create_task(_scanner_scheduler())
+    if SCANNER_AUTO_REFRESH:
+        _scanner_scheduler_task = asyncio.create_task(_scanner_scheduler())
 
 
 @app.on_event("shutdown")
@@ -221,7 +229,8 @@ async def scanner(strategy: str, universe: str = Query(default="combined"), limi
         raise HTTPException(status_code=400, detail="covered_call supports only weekly, biweekly, or monthly horizons")
     if strategy == "covered_call" and horizon == "standard":
         raise HTTPException(status_code=400, detail="Covered calls require weekly, biweekly, or monthly horizon")
-    variant = horizon if horizon != "standard" else "v2"
+    version = "v3" if strategy == "covered_call" and horizon == "monthly" else "short_term" if horizon != "standard" else "v2"
+    variant = _scanner_variant(version, horizon)
     payload = await asyncio.to_thread(ScannerSnapshotStore().load, strategy, universe, variant)
     if payload is None:
         raise HTTPException(status_code=404, detail=f"No {strategy}/{universe}/{horizon} scan exists. Run the matching stock-options scan command.")

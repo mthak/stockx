@@ -269,8 +269,11 @@ run_scan() {
     echo "Covered calls support weekly, biweekly, or monthly horizons, not standard." >&2
     return 2
   fi
+  if [[ "$strategy" == "covered_call" && "$horizon" == "monthly" ]]; then
+    version="v3"
+  fi
   echo "Generating $strategy/$universe/$horizon scanner snapshot..."
-  "$PROJECT_DIR/.venv/bin/stock-options" scan --provider auto --version "$version" --strategy "$strategy" --horizon "$horizon" --universe "$universe" --top-movers 50 --limit 25
+  "$PROJECT_DIR/.venv/bin/stock-options" scan --provider auto --version "$version" --strategy "$strategy" --horizon "$horizon" --universe "$universe" --top-movers 50 --limit 25 --covered-call-yield-cap 25
   echo "Snapshot ready. Refresh $WEB_URL/scanner"
 }
 

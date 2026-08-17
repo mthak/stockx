@@ -26,6 +26,8 @@ class ActualOptionTrade:
     exit_price: float
     entry_delta: float
     entry_iv: float
+    entry_spot: float
+    exit_spot: float
     return_percent: float
     exit_reason: str
 
@@ -116,7 +118,7 @@ class MassiveHistoricalRepricer:
                 continue
             d1 = (math.log(actual_spot / contract.strike) + (self.rate + 0.5 * iv * iv) * years) / (iv * math.sqrt(years))
             delta = _normal_cdf(d1) - (1 if option_type == "put" else 0)
-            if version in {"v2", "short_term"}:
+            if version in {"v2", "short_term", "v3"}:
                 realized = float(raw.get("implied_volatility") or 0) / volatility_multiplier if volatility_multiplier > 0 else 0
                 iv_to_realized = iv / realized if realized > 0 else 0
                 if version == "short_term" and strategy == "put_sell":
@@ -125,6 +127,10 @@ class MassiveHistoricalRepricer:
                         continue
                 elif version == "short_term" and strategy == "long_call":
                     if not 0.55 <= delta <= 0.70 or iv_to_realized > 1.10:
+                        continue
+                elif strategy == "covered_call":
+                    upper_boundary = actual_spot + actual_spot * iv * math.sqrt(dte / 365)
+                    if not 0.15 <= delta <= 0.30 or iv_to_realized < 1.10 or contract.strike < upper_boundary - 0.50 * atr or contract.strike < actual_spot + 1.50 * atr:
                         continue
                 elif strategy == "put_sell":
                     lower_boundary = actual_spot - actual_spot * iv * math.sqrt(dte / 365)
@@ -147,19 +153,19 @@ class MassiveHistoricalRepricer:
         horizon = str(payload.get("horizon") or "standard")
         volatility_multiplier = float(payload.get("volatility_multiplier") or 1)
         target_dte = int(payload.get("target_dte") or (31 if strategy == "put_sell" else 60))
-        if version == "short_term":
+        if version in {"short_term", "v3"}:
             minimum_dte, maximum_dte, target_dte = horizon_spec(strategy, horizon)
         elif strategy == "put_sell":
             minimum_dte, maximum_dte = (25, 45)
         else:
             minimum_dte, maximum_dte = (60, 120) if version == "v2" else (45, 90)
-        target_delta = (-0.15 if strategy == "put_sell" else 0.625) if version == "v2" else (-0.20 if strategy == "put_sell" else 0.625)
+        target_delta = 0.22 if strategy == "covered_call" else (-0.15 if strategy == "put_sell" else 0.625) if version == "v2" else (-0.20 if strategy == "put_sell" else 0.625)
         target = 0.50
         stop = 0.35 if version in {"v2", "short_term"} and strategy == "long_call" else 1.00 if strategy == "put_sell" else 0.50
         time_dte = (
             LONG_CALL_TIME_EXITS[horizon]
             if version == "short_term" and strategy == "long_call"
-            else 2 if version == "short_term"
+            else 2 if version in {"short_term", "v3"}
             else 7 if strategy == "put_sell"
             else 21 if version == "v2"
             else 14
@@ -175,7 +181,7 @@ class MassiveHistoricalRepricer:
                 contract, bars, iv, delta, actual_spot, scale = selected
                 entry_bar = self._bar_on_entry(bars, date.fromisoformat(raw["entry_date"]))
                 assert entry_bar is not None
-                premium = entry_bar.open * (1 - self.slippage if strategy == "put_sell" else 1 + self.slippage)
+                premium = entry_bar.open * (1 - self.slippage if strategy in {"put_sell", "covered_call"} else 1 + self.slippage)
                 exit_bar = bars[-1]
                 reason = "expiration"
                 structural_date = None
@@ -187,7 +193,7 @@ class MassiveHistoricalRepricer:
                     for bar in bars:
                         if bar.trading_date <= entry_bar.trading_date:
                             continue
-                        pnl_fraction = (premium - bar.close) / premium if strategy == "put_sell" else (bar.close - premium) / premium
+                        pnl_fraction = (premium - bar.close) / premium if strategy in {"put_sell", "covered_call"} else (bar.close - premium) / premium
                         remaining = (contract.expiration - bar.trading_date).days
                         structural_break = structural_date is not None and bar.trading_date >= structural_date
                         detected = (
@@ -200,15 +206,26 @@ class MassiveHistoricalRepricer:
                         if detected:
                             exit_bar, reason = bar, detected
                             break
-                exit_price = exit_bar.close * (1 + self.slippage if strategy == "put_sell" else 1 - self.slippage)
-                pnl = premium - exit_price - self.cost if strategy == "put_sell" else exit_price - premium - self.cost
-                denominator = contract.strike if strategy == "put_sell" else premium + self.cost
+                exit_price = exit_bar.close * (1 + self.slippage if strategy in {"put_sell", "covered_call"} else 1 - self.slippage)
+                stock_path = self.source.underlying_daily_bars(raw["symbol"], entry_bar.trading_date, exit_bar.trading_date, adjusted=False)
+                exit_stock = next((bar for bar in reversed(stock_path) if bar.trading_date <= exit_bar.trading_date), None)
+                if strategy == "covered_call" and exit_stock is None:
+                    warnings.append(f"{raw['symbol']} {raw['signal_date']}: no underlying exit bar")
+                    continue
+                exit_spot = exit_stock.close if exit_stock is not None else actual_spot
+                if strategy == "put_sell":
+                    pnl, denominator = premium - exit_price - self.cost, contract.strike
+                elif strategy == "covered_call":
+                    pnl, denominator = exit_spot - actual_spot + premium - exit_price - self.cost, actual_spot
+                else:
+                    pnl, denominator = exit_price - premium - self.cost, premium + self.cost
                 trades.append(ActualOptionTrade(
                     strategy=strategy, symbol=raw["symbol"], option_ticker=contract.ticker,
                     signal_date=date.fromisoformat(raw["signal_date"]), entry_date=entry_bar.trading_date,
                     exit_date=exit_bar.trading_date, expiration=contract.expiration, strike=contract.strike,
                     entry_price=round(premium, 4), exit_price=round(exit_price, 4),
                     entry_delta=round(delta, 4), entry_iv=round(iv, 4),
+                    entry_spot=round(actual_spot, 4), exit_spot=round(exit_spot, 4),
                     return_percent=round(pnl / denominator * 100, 4), exit_reason=reason,
                 ))
             except RuntimeError as error:
