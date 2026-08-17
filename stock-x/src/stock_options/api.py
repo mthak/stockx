@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import sys
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ SCANNER_REFRESH_MATRIX = (
     ("long_call", "short_term", "long_term"),
     ("covered_call", "short_term", "weekly"),
     ("covered_call", "short_term", "biweekly"),
+    ("covered_call", "short_term", "monthly"),
 )
 _scanner_refresh_task: asyncio.Task[None] | None = None
 _scanner_scheduler_task: asyncio.Task[None] | None = None
@@ -75,10 +77,9 @@ def _scanner_refresh_metadata() -> dict[str, Any]:
 
 
 def _run_scanner_refresh() -> None:
-    executable = PROJECT_DIR / ".venv/bin/stock-options"
     for strategy, version, horizon in SCANNER_REFRESH_MATRIX:
         result = subprocess.run(
-            [str(executable), "scan", "--provider", "auto", "--version", version, "--strategy", strategy, "--horizon", horizon, "--universe", "combined", "--top-movers", "50", "--limit", "25"],
+            [sys.executable, "-m", "stock_options.cli", "scan", "--provider", "auto", "--version", version, "--strategy", strategy, "--horizon", horizon, "--universe", "combined", "--top-movers", "50", "--limit", "25"],
             cwd=PROJECT_DIR, capture_output=True, text=True, timeout=600,
         )
         if result.returncode:
@@ -214,10 +215,12 @@ async def scanner(strategy: str, universe: str = Query(default="combined"), limi
         raise HTTPException(status_code=400, detail=f"Unsupported scanner universe: {universe}")
     if horizon not in {"standard", "weekly", "biweekly", "monthly", "long_term"}:
         raise HTTPException(status_code=400, detail=f"Unsupported scanner horizon: {horizon}")
-    if strategy in {"put_sell", "covered_call"} and horizon in {"monthly", "long_term"}:
-        raise HTTPException(status_code=400, detail=f"{strategy} supports only standard, weekly, or biweekly horizons")
+    if strategy == "put_sell" and horizon in {"monthly", "long_term"}:
+        raise HTTPException(status_code=400, detail="put_sell supports only standard, weekly, or biweekly horizons")
+    if strategy == "covered_call" and horizon == "long_term":
+        raise HTTPException(status_code=400, detail="covered_call supports only weekly, biweekly, or monthly horizons")
     if strategy == "covered_call" and horizon == "standard":
-        raise HTTPException(status_code=400, detail="Covered calls require weekly or biweekly horizon")
+        raise HTTPException(status_code=400, detail="Covered calls require weekly, biweekly, or monthly horizon")
     variant = horizon if horizon != "standard" else "v2"
     payload = await asyncio.to_thread(ScannerSnapshotStore().load, strategy, universe, variant)
     if payload is None:

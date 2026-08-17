@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 
 from stock_options.scanner_models import ScannerContract, StockScanMetrics
@@ -47,6 +48,35 @@ class ShortTermScoringTests(unittest.TestCase):
         )
         self.assertTrue(result.passed, result.candidate.gate_failures)
         self.assertIn("share_ownership_required", result.candidate.data_quality)
+        self.assertEqual(set(result.candidate.components), {
+            "volatility_premium_iv_rank", "strike_expected_move_atr_safety",
+            "delta_assignment_fit", "rsi_bollinger_timing",
+            "liquidity_spread_oi_volume", "dte_fit",
+            "theta_gamma_efficiency", "income_yield",
+        })
+        self.assertEqual(sum((20, 20, 15, 15, 15, 5, 5, 5)), 100)
+
+    def test_covered_call_timing_indicators_change_recommendation_score(self):
+        contract = self.contract(
+            expiration=date.today() + timedelta(days=14), strike=108, bid=1.45,
+            ask=1.50, premium=1.475, delta=0.225, dte=14, breakeven=98.525,
+            return_on_cash=1.475, spread_ratio=0.0339, gamma=0.01, theta=-0.04,
+        )
+        cool = replace(self.metrics, rsi=50, bollinger_position=0.20)
+        hot = replace(self.metrics, rsi=70, bollinger_position=1.00)
+        cool_result = evaluate_short_term_candidate(
+            "covered_call", "biweekly", cool, contract, iv_rank=65,
+            iv_percentile=70, iv_history_samples=30, earnings_in_days=30,
+        )
+        hot_result = evaluate_short_term_candidate(
+            "covered_call", "biweekly", hot, contract, iv_rank=65,
+            iv_percentile=70, iv_history_samples=30, earnings_in_days=30,
+        )
+        self.assertGreater(hot_result.candidate.score, cool_result.candidate.score)
+        self.assertGreater(
+            hot_result.candidate.components["rsi_bollinger_timing"],
+            cool_result.candidate.components["rsi_bollinger_timing"],
+        )
 
     def test_short_term_rejects_earnings_and_wide_spread(self):
         result = evaluate_short_term_candidate(
@@ -117,6 +147,31 @@ class ShortTermScoringTests(unittest.TestCase):
             iv_percentile=70, iv_history_samples=30, earnings_in_days=30,
         )
         self.assertIn("dividend_calendar_unverified", result.candidate.data_quality)
+
+    def test_monthly_covered_call_profile_is_supported(self):
+        contract = self.contract(
+            expiration=date.today() + timedelta(days=35), strike=115, bid=1.45,
+            ask=1.50, premium=1.475, delta=0.22, dte=35, breakeven=98.525,
+            return_on_cash=1.475, spread_ratio=0.0339,
+        )
+        result = evaluate_short_term_candidate(
+            "covered_call", "monthly", self.metrics, contract, iv_rank=45,
+            iv_percentile=60, iv_history_samples=30, earnings_in_days=60,
+        )
+        self.assertTrue(result.passed, result.candidate.gate_failures)
+
+    def test_covered_call_blocks_dividend_early_assignment_setup(self):
+        contract = self.contract(
+            expiration=date.today() + timedelta(days=7), strike=100.5, bid=0.25,
+            ask=0.30, premium=0.275, delta=0.22, dte=7, breakeven=99.725,
+            return_on_cash=0.275, spread_ratio=0.04,
+        )
+        result = evaluate_short_term_candidate(
+            "covered_call", "weekly", self.metrics, contract, iv_rank=45,
+            iv_percentile=60, iv_history_samples=30, earnings_in_days=30,
+            ex_dividend_in_days=3, dividend_amount=0.50,
+        )
+        self.assertIn("early_assignment_dividend_risk", result.candidate.gate_failures)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,12 @@ HORIZONS = {
     "biweekly": (10, 18, 14),
 }
 
+COVERED_CALL_HORIZONS = {
+    "weekly": (5, 7, 7),
+    "biweekly": (10, 14, 14),
+    "monthly": (30, 45, 35),
+}
+
 # Directional calls need more time than income contracts with the same label.
 # Keep this map separate so extending calls cannot silently change wheel rules.
 LONG_CALL_HORIZONS = {
@@ -41,7 +47,7 @@ def _long_call_catalyst_score(earnings_in_days: int | None, dte: int) -> float:
 
 
 def horizon_spec(strategy: str, horizon: str) -> tuple[int, int, int]:
-    definitions = LONG_CALL_HORIZONS if strategy == "long_call" else HORIZONS
+    definitions = LONG_CALL_HORIZONS if strategy == "long_call" else COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
     try:
         return definitions[horizon]
     except KeyError as error:
@@ -151,6 +157,8 @@ def evaluate_short_term_candidate(
     iv_percentile: float | None,
     iv_history_samples: int,
     earnings_in_days: int | None,
+    ex_dividend_in_days: int | None = None,
+    dividend_amount: float | None = None,
 ) -> V2Evaluation:
     if strategy not in {"put_sell", "covered_call", "long_call"}:
         raise ValueError(f"Unsupported short-term strategy: {strategy}")
@@ -159,10 +167,11 @@ def evaluate_short_term_candidate(
             horizon, metrics, contract, iv_rank=iv_rank, iv_percentile=iv_percentile,
             iv_history_samples=iv_history_samples, earnings_in_days=earnings_in_days,
         )
-    if horizon not in HORIZONS:
+    definitions = COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
+    if horizon not in definitions:
         raise ValueError(f"Unsupported short-term income horizon: {horizon}")
 
-    minimum_dte, maximum_dte, target_dte = HORIZONS[horizon]
+    minimum_dte, maximum_dte, target_dte = definitions[horizon]
     failures: list[str] = []
     warnings: list[str] = []
     quality = [f"{horizon}_contract", "contract_liquidity_verified"]
@@ -179,7 +188,7 @@ def evaluate_short_term_candidate(
         failures.append("open_interest_not_above_1000")
     if contract.volume < 50:
         failures.append("contract_volume_below_50")
-    if iv_to_realized < 1.10 and (iv_rank is None or iv_rank < 50):
+    if iv_to_realized < 1.10 and (iv_rank is None or iv_rank < 30):
         failures.append("volatility_premium_below_gate")
     if earnings_in_days is None:
         warnings.append("Earnings date unavailable; verify before opening a short-dated position.")
@@ -193,6 +202,8 @@ def evaluate_short_term_candidate(
     spread_fraction = clamp(1 - contract.spread_ratio / 0.05)
     liquidity = 0.5 * spread_fraction + 0.35 * clamp(contract.open_interest / 3000) + 0.15 * clamp(contract.volume / 750)
     volatility = clamp((iv_to_realized - 1.10) / 0.90)
+    if iv_rank is not None and iv_history_samples >= 20:
+        volatility = max(volatility, clamp((iv_rank - 30) / 40))
     event = 0.5 if earnings_in_days is None else 1.0
     gap = clamp(1 - metrics.gap_percent / 0.06)
     layers = sum((metrics.price >= metrics.ema20, metrics.ema20 >= metrics.ema50, metrics.ema50 >= metrics.ema200)) / 3
@@ -209,36 +220,82 @@ def evaluate_short_term_candidate(
             f"Strike ${contract.strike:.2f} versus lower expected boundary ${lower:.2f}.",
             f"IV is {iv_to_realized:.2f}x trailing realized volatility.",
         )
-    else:
+    elif strategy == "covered_call":
         if not 0.15 <= contract.delta <= 0.30:
             failures.append("delta_outside_0.15_0.30")
         if contract.strike < upper - 0.50 * atr:
             failures.append("strike_below_short_term_expected_boundary")
         if metrics.price < metrics.ema50:
             failures.append("underlying_below_ema50")
+        if metrics.rsi < 40:
+            failures.append("rsi_below_40_dip_block")
+        elif metrics.rsi < 60:
+            warnings.append("RSI is below the preferred 60 covered-call timing level.")
+            quality.append("covered_call_timing_not_extended")
+        atr_buffer = (contract.strike - metrics.price) / atr
+        if atr_buffer < 1.5:
+            failures.append("strike_below_1.5_atr_buffer")
+        if metrics.bollinger_position is None:
+            warnings.append("Bollinger position unavailable; upper-band timing is unverified.")
+            quality.append("bollinger_timing_unverified")
+        elif metrics.bollinger_position < 0.85:
+            warnings.append("Price is not near the upper Bollinger Band; timing preference is unmet.")
+            quality.append("bollinger_timing_not_extended")
+        if ex_dividend_in_days is None:
+            warnings.append("Ex-dividend date unavailable; early-assignment gate requires manual verification.")
+            quality.append("dividend_calendar_unverified")
+        elif 0 <= ex_dividend_in_days <= contract.dte:
+            intrinsic = max(metrics.price - contract.strike, 0)
+            time_value = max(contract.premium - intrinsic, 0)
+            near_money = contract.strike <= metrics.price * 1.01
+            if near_money and dividend_amount is not None and time_value <= dividend_amount:
+                failures.append("early_assignment_dividend_risk")
+            else:
+                warnings.append("Ex-dividend date falls inside the contract; monitor early-assignment risk.")
+                quality.append("ex_dividend_inside_contract")
         safety = clamp((contract.strike - (upper - 0.5 * atr)) / (1.5 * atr) + 0.4)
-        # Covered calls prefer a positive but not runaway trend.
-        extension = clamp(1 - max(0, metrics.daily_change - 0.05) / 0.07)
-        trend = 0.55 * layers + 0.25 * extension + 0.20 * clamp((metrics.relative_strength_20d + 0.02) / 0.10)
+        delta_fit = clamp(1 - abs(contract.delta - 0.225) / 0.075)
+        dte_span = max(target_dte - minimum_dte, maximum_dte - target_dte, 1)
+        dte_fit = clamp(1 - abs(contract.dte - target_dte) / dte_span)
+        atr_safety = clamp((atr_buffer - 1.5) / 0.5)
+        strike_safety = 0.60 * safety + 0.40 * atr_safety
+        rsi_timing = clamp((metrics.rsi - 50) / 20)
+        bollinger_timing = clamp(metrics.bollinger_position or 0)
+        technical_timing = 0.50 * rsi_timing + 0.50 * bollinger_timing
+        theta_efficiency = 0.50 if contract.theta is None or contract.premium <= 0 else clamp(abs(contract.theta) / contract.premium / 0.04)
+        relative_gamma = None if contract.gamma is None else contract.gamma * metrics.price * 0.01 / max(abs(contract.delta), 0.05)
+        gamma_efficiency = 0.50 if relative_gamma is None else clamp(1 - relative_gamma / 0.20)
+        decay_efficiency = 0.60 * theta_efficiency + 0.40 * gamma_efficiency
         warnings.append("Covered-call candidate requires ownership of 100 shares per contract.")
-        warnings.append("Verify the ex-dividend date and early-assignment risk before opening the short call.")
         quality.append("share_ownership_required")
-        quality.append("dividend_calendar_unverified")
         rationale = (
             f"{horizon.title()} covered call at {contract.dte} DTE and {contract.delta:.2f} delta.",
             f"Strike ${contract.strike:.2f} versus upper expected boundary ${upper:.2f}.",
-            f"IV is {iv_to_realized:.2f}x trailing realized volatility.",
+            f"IV is {iv_to_realized:.2f}x trailing realized volatility; RSI/Bollinger timing and risk-adjusted decay are explicitly weighted.",
         )
 
-    yield_fraction = clamp((contract.return_on_cash or 0) / (1.5 if horizon == "weekly" else 2.5))
-    components = {
-        "volatility_premium": round(25 * volatility, 2),
-        "expected_move_safety": round(25 * safety, 2),
-        "options_liquidity": round(20 * liquidity, 2),
-        "trend_regime": round(15 * trend, 2),
-        "event_gap_risk": round(10 * event * gap, 2),
-        "income_yield": round(5 * yield_fraction, 2),
-    }
+    yield_target = {"weekly": 1.5, "biweekly": 2.5, "monthly": 4.0}[horizon]
+    yield_fraction = clamp((contract.return_on_cash or 0) / yield_target)
+    if strategy == "put_sell":
+        components = {
+            "volatility_premium": round(25 * volatility, 2),
+            "expected_move_safety": round(25 * safety, 2),
+            "options_liquidity": round(20 * liquidity, 2),
+            "trend_regime": round(15 * trend, 2),
+            "event_gap_risk": round(10 * event * gap, 2),
+            "income_yield": round(5 * yield_fraction, 2),
+        }
+    elif strategy == "covered_call":
+        components = {
+            "volatility_premium_iv_rank": round(20 * volatility, 2),
+            "strike_expected_move_atr_safety": round(20 * strike_safety, 2),
+            "delta_assignment_fit": round(15 * delta_fit, 2),
+            "rsi_bollinger_timing": round(15 * technical_timing, 2),
+            "liquidity_spread_oi_volume": round(15 * liquidity, 2),
+            "dte_fit": round(5 * dte_fit, 2),
+            "theta_gamma_efficiency": round(5 * decay_efficiency, 2),
+            "income_yield": round(5 * yield_fraction, 2),
+        }
     score = round(sum(components.values()), 2)
     rating = "EXCELLENT" if score >= 82 else "GOOD" if score >= 72 else "ACCEPTABLE" if score >= 62 else "WATCH" if score >= 50 else "AVOID"
     candidate = ScannerCandidate(
@@ -249,6 +306,7 @@ def evaluate_short_term_candidate(
         warnings=tuple(warnings), strategy_version=f"short_term_{horizon}",
         gates_passed=not failures, gate_failures=tuple(failures), data_quality=tuple(quality),
         expected_move=round(move, 4), expected_lower_bound=round(lower, 4),
+        ex_dividend_in_days=ex_dividend_in_days, dividend_amount=dividend_amount,
     )
     return V2Evaluation(candidate, not failures)
 

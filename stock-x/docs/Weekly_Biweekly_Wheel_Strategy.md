@@ -1,4 +1,4 @@
-# StockX Weekly and Biweekly Wheel Research Engine
+# StockX Weekly, Biweekly, and Monthly Wheel Research Engine
 
 ## Scope
 
@@ -27,8 +27,11 @@ It does not publish a validated weekly selection formula or historical performan
 
 | Profile | Eligible DTE | Target |
 |---|---:|---:|
-| Weekly | 5–9 | 7 DTE |
-| Biweekly | 10–18 | 14 DTE |
+| Weekly cash-secured put | 5–9 | 7 DTE |
+| Biweekly cash-secured put | 10–18 | 14 DTE |
+| Weekly covered call | 5–7 | 7 DTE |
+| Biweekly covered call | 10–14 | 14 DTE |
+| Monthly covered call | 30–45 | 35 DTE |
 
 We intentionally exclude 0–2 DTE contracts. Gamma, assignment, gap, and execution risks become disproportionate near expiration.
 
@@ -37,7 +40,7 @@ We intentionally exclude 0–2 DTE contracts. Gamma, assignment, gap, and execut
 - Bid/ask spread below 5% of midpoint.
 - Open interest above 1,000.
 - Contract volume of at least 50.
-- IV / trailing 20-session realized volatility at least 1.10, or IV rank at least 50.
+- IV / trailing 20-session realized volatility at least 1.10, or verified IV rank at least 30. IV rank above 50 receives stronger preference.
 - No known earnings event inside the trade window plus one day.
 - Average underlying dollar volume of at least $25 million through the existing discovery engine.
 
@@ -54,27 +57,51 @@ Unavailable earnings or IV history is visibly marked for manual verification. It
 
 - Delta from 0.15 through 0.30.
 - Strike at or above the one-standard-deviation upper expected boundary, with a half-ATR listed-strike tolerance.
+- Strike must also be at least 1.5 ATR above spot; two ATR is preferred when sufficient premium and liquidity remain.
 - Underlying must be above its 50-day EMA.
+- RSI below 40 is blocked. RSI above 60 is preferred as a local-strength timing condition, but RSI alone is not an entry signal.
+- Price near the 20-session, two-standard-deviation upper Bollinger Band improves the timing score. This is advisory because trends can persist near the band.
 - An extremely extended daily move is penalized because short calls cap upside immediately after a breakout.
 - Ownership of 100 shares per contract is mandatory.
-- Ex-dividend timing and early-assignment risk must be verified manually until a dividend calendar is integrated.
+- Declared ex-dividend dates and early-assignment risk are checked using Massive dividend data. Unavailable or undeclared future events still require manual verification.
+
+## Contract and risk indicators shown in the dashboard
+
+| Indicator | Covered-call interpretation |
+|---|---|
+| Delta | Target 0.15–0.30. Higher delta generally means more credit and a greater chance of finishing in the money; lower delta preserves more upside room. Delta is not a literal assignment probability. |
+| Gamma | Shows how quickly delta may change for a $1 underlying move. Short-dated calls can acquire directional exposure quickly as spot approaches the strike. |
+| Theta/day | Estimate of one day's option-value change from time passage, all else equal. A short call generally benefits from negative option theta, but realized P/L is not theta alone. |
+| DTE | Weekly 5–7, biweekly 10–14, and monthly covered calls 30–45 days. |
+| IV and IV rank | Prefer a positive IV-versus-realized premium or verified IV rank above 30; values above 50 represent a stronger premium regime. |
+| Spread | `(ask - bid) / midpoint`. StockX retains the stricter below-5% hard gate; 5–10% is research-only. |
+
+Massive Greeks are used when the option snapshot includes them. When an entitlement omits Greeks, StockX calculates Black–Scholes estimates and labels their source in the table. These values are snapshots, not constants.
+
+## Corporate-event blocks
+
+- Earnings must fall after expiration. A known earnings event inside the contract window plus one day rejects the contract.
+- If a declared ex-dividend date falls before expiration, StockX compares remaining time value with the cash dividend for calls within 1% of spot. Time value no greater than the dividend triggers an early-assignment block.
+- Missing earnings or dividend data remains visibly unverified; the system never claims that an unavailable calendar passed.
 
 The [Options Industry Council covered-call guide](https://www.optionseducation.org/strategies/all-strategies/covered-call-buy-write) describes a neutral-to-modestly-bullish outlook, limited upside, share ownership, an acceptable liquidation strike, and assignment risk around ex-dividend dates. The [Cboe BXM methodology](https://cdn.cboe.com/api/global/us_indices/governance/BXM_Methodology.pdf) provides a well-known systematic buy/write benchmark, but it uses an index portfolio and scheduled near-term calls; it does not validate StockX's single-stock 0.15–0.30 delta or expected-move thresholds.
 
 For that reason, top daily gainers are only a discovery pool. A covered call is eligible for display only after its own income gates pass, and it should ultimately be matched against actual share inventory, cost basis, willingness to sell at the strike, and dividend calendar. The current scanner must not be read as a recommendation to buy a top gainer solely to write a call.
 
-## Ranking weights
+## Covered-call recommendation weights
 
 | Component | Points |
 |---|---:|
-| Volatility premium | 25 |
-| Expected-move strike safety | 25 |
-| Contract liquidity | 20 |
-| Trend/regime quality | 15 |
-| Event/gap risk | 10 |
+| IV premium and verified IV rank | 20 |
+| Expected-move and 1.5–2 ATR strike safety | 20 |
+| Delta/assignment fit around 0.225 | 15 |
+| RSI and upper-Bollinger timing | 15 |
+| Spread, open interest, and volume | 15 |
+| DTE fit for the selected horizon | 5 |
+| Theta decay versus gamma risk | 5 |
 | Income yield | 5 |
 
-Only contracts passing all hard gates are ranked.
+The eight components total 100 points and directly determine the displayed covered-call score and rating. Earnings overlap, dividend early-assignment risk, delta bounds, liquidity minimums, RSI below 40, and insufficient strike distance remain hard blocks; a high score cannot override them. Put selling retains its separate income-model weights.
 
 ## Local OPRA cache
 

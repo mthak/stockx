@@ -38,6 +38,7 @@ class ScannerRefreshMetadataTests(unittest.TestCase):
                 ("long_call", "short_term", "long_term"),
                 ("covered_call", "short_term", "weekly"),
                 ("covered_call", "short_term", "biweekly"),
+                ("covered_call", "short_term", "monthly"),
             },
         )
 

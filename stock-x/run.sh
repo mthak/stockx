@@ -266,7 +266,7 @@ run_scan() {
   if [[ "$horizon" != "standard" ]]; then
     version="short_term"
   elif [[ "$strategy" == "covered_call" ]]; then
-    echo "Covered calls support weekly or biweekly horizons, not standard." >&2
+    echo "Covered calls support weekly, biweekly, or monthly horizons, not standard." >&2
     return 2
   fi
   echo "Generating $strategy/$universe/$horizon scanner snapshot..."
@@ -286,6 +286,7 @@ refresh_default_scans() {
   run_scan long_call long_term combined
   run_scan covered_call weekly combined
   run_scan covered_call biweekly combined
+  run_scan covered_call monthly combined
   echo "Put-sell, long-call, and covered-call scanner snapshots are current."
 }
 

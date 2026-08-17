@@ -23,6 +23,7 @@ class StockScanMetrics:
     realized_volatility: float
     average_dollar_volume: float
     gap_percent: float
+    bollinger_position: float | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,10 @@ class ScannerContract:
     dte: int
     breakeven: float
     return_on_cash: float | None
+    gamma: float | None = None
+    theta: float | None = None
+    vega: float | None = None
+    greeks_source: str = "unavailable"
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,8 @@ class ScannerCandidate:
     expected_move: float | None = None
     expected_lower_bound: float | None = None
     setup: OptionSetupMetrics | None = None
+    ex_dividend_in_days: int | None = None
+    dividend_amount: float | None = None
 
 
 @dataclass(frozen=True)

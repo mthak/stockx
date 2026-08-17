@@ -49,7 +49,7 @@ V2 methodology and data-quality rules are documented in [`docs/V2_Options_Engine
 
 Weekly and biweekly cash-secured-put/covered-call research is documented in [`docs/Weekly_Biweekly_Wheel_Strategy.md`](docs/Weekly_Biweekly_Wheel_Strategy.md).
 
-The scan loads current S&P 500 and Nasdaq-100 constituents, uses Massive's full-market stock snapshot for discovery, loads Massive aggregate history for the leading movers, and evaluates Massive option-chain snapshots. If the Massive plan omits live option quotes, Yahoo supplies only bid/ask; if Massive fails entirely, the complete scan falls back to Yahoo. Cached snapshots are written under `data/scanner/`. Run it once after reliable closing data is available each market day. The put snapshot supports Top 10/20/25; the dashboard intentionally limits the bullish long-call view to Top 10/20.
+The scan loads current S&P 500 and Nasdaq-100 constituents, uses Massive's full-market stock snapshot for discovery, loads Massive aggregate history for the leading movers, and evaluates Massive option-chain snapshots. If the Massive plan omits live option quotes, Yahoo supplies only bid/ask; if Massive fails entirely, the complete scan falls back to Yahoo. Cached snapshots are written under `data/scanner/`. Run it once after reliable closing data is available each market day. Every strategy view supports Top 10/20/25 and shows Delta, Gamma, daily Theta, IV, liquidity, and gate status for each displayed contract.
 
 Provider responses are cached persistently under `data/scanner/cache/`, so Standard, Weekly, and Biweekly startup scans reuse the same Massive market snapshot and daily histories. Stock and option snapshots use short configurable TTLs; daily history uses a six-hour TTL. If a refresh fails, the last cached Massive payload is retained and the scan is marked with a stale-cache warning.
 
@@ -109,8 +109,8 @@ The repository-level process manager starts the Python API and web dashboard wit
 
 The scanner dashboard exposes strategy-specific horizon tabs. Long calls support
 Weekly, Biweekly, Monthly, and 60-90D views; cash-secured puts support Standard,
-Weekly, and Biweekly views; covered calls support Weekly and Biweekly views.
-`./run.sh start`, `./run.sh restart`, and `./run.sh scan-all` generate all ten
+Weekly, and Biweekly views; covered calls support Weekly, Biweekly, and Monthly views.
+`./run.sh start`, `./run.sh restart`, and `./run.sh scan-all` generate all eleven
 strategy/horizon snapshots before serving the dashboard. The API then checks the
 complete set every ten minutes and refreshes it when stale.
 

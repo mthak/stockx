@@ -20,7 +20,7 @@ from .providers.yahoo import _normal_cdf
 from .scanner_models import OptionSetupMetrics, ScannerContract, ScannerResult, StockScanMetrics
 from .scanner_scoring import rank_scanner_candidates, score_scanner_candidate
 from .v2_scoring import evaluate_v2_candidate, rank_v2_candidates
-from .short_term_scoring import HORIZONS, LONG_CALL_HORIZONS, evaluate_short_term_candidate, horizon_spec, rank_short_term_candidates
+from .short_term_scoring import COVERED_CALL_HORIZONS, HORIZONS, LONG_CALL_HORIZONS, evaluate_short_term_candidate, horizon_spec, rank_short_term_candidates
 
 UniverseLoader = Callable[[str], dict[str, tuple[str, ...]]]
 
@@ -77,6 +77,26 @@ def _call_delta(spot: float, strike: float, years: float, iv: float, rate: float
         return 0
     d1 = (math.log(spot / strike) + (rate + 0.5 * iv * iv) * years) / (iv * math.sqrt(years))
     return _normal_cdf(d1)
+
+
+def _option_greeks(spot: float, strike: float, years: float, iv: float, rate: float, option_type: str) -> tuple[float, float, float, float]:
+    """Black-Scholes delta, gamma, daily theta, and vega per volatility point."""
+    if min(spot, strike, years, iv) <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    root_time = math.sqrt(years)
+    d1 = (math.log(spot / strike) + (rate + 0.5 * iv * iv) * years) / (iv * root_time)
+    d2 = d1 - iv * root_time
+    density = math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
+    discount = math.exp(-rate * years)
+    gamma = density / (spot * iv * root_time)
+    vega = spot * density * root_time / 100
+    if option_type == "call":
+        delta = _normal_cdf(d1)
+        annual_theta = -(spot * density * iv) / (2 * root_time) - rate * strike * discount * _normal_cdf(d2)
+    else:
+        delta = _normal_cdf(d1) - 1
+        annual_theta = -(spot * density * iv) / (2 * root_time) + rate * strike * discount * _normal_cdf(-d2)
+    return delta, gamma, annual_theta / 365, vega
 
 
 def _put_delta(spot: float, strike: float, years: float, iv: float, rate: float) -> float:
@@ -170,6 +190,10 @@ class YahooDailyScanner:
         return_20d = self._returns(closes, 20)
         benchmark = max((benchmark_returns.get(value, 0) for value in memberships), default=0)
         avg_dollar_volume = sum(closes[-20 + index] * volumes[-20 + index] for index in range(20)) / 20
+        bollinger_window = closes[-20:]
+        bollinger_mid = sum(bollinger_window) / len(bollinger_window)
+        bollinger_variance = sum((value - bollinger_mid) ** 2 for value in bollinger_window) / len(bollinger_window)
+        bollinger_width = 2 * math.sqrt(bollinger_variance)
         return StockScanMetrics(
             symbol=symbol,
             universes=memberships,
@@ -188,6 +212,7 @@ class YahooDailyScanner:
             realized_volatility=round(realized, 6),
             average_dollar_volume=round(avg_dollar_volume, 2),
             gap_percent=round(abs(opens[-1] / closes[-2] - 1), 6),
+            bollinger_position=round((price - bollinger_mid) / bollinger_width, 4) if bollinger_width > 0 else None,
         )
 
     @staticmethod
@@ -202,6 +227,22 @@ class YahooDailyScanner:
             return (timestamp.date() - today).days
         except Exception:
             return None
+
+    @staticmethod
+    def _dividend_info(ticker: Any, today: date, maximum_days: int = 50) -> tuple[int | None, float | None]:
+        try:
+            calendar = ticker.calendar
+            if not isinstance(calendar, dict):
+                return None, None
+            raw_date = calendar.get("Ex-Dividend Date") or calendar.get("Ex-Dividend")
+            raw_amount = calendar.get("Dividend Rate") or calendar.get("Dividend Amount")
+            if raw_date is None:
+                return None, None
+            value = raw_date[0] if isinstance(raw_date, (list, tuple)) and raw_date else raw_date
+            days = (pd.Timestamp(value).date() - today).days
+            return (days, YahooDailyScanner._number(raw_amount) or None) if 0 <= days <= maximum_days else (None, None)
+        except Exception:
+            return None, None
 
     def _contracts(self, ticker: Any, metrics: StockScanMetrics, strategy: str, today: date, *, version: str = "v1", horizon: str = "standard") -> tuple[list[ScannerContract], float | None]:
         if version == "short_term":
@@ -243,7 +284,7 @@ class YahooDailyScanner:
                     continue
                 if abs(strike - metrics.price) / metrics.price <= 0.03:
                     atm_ivs.append(iv)
-                delta = _put_delta(metrics.price, strike, years, iv, self.risk_free_rate) if strategy == "put_sell" else _call_delta(metrics.price, strike, years, iv, self.risk_free_rate)
+                delta, gamma, theta, vega = _option_greeks(metrics.price, strike, years, iv, self.risk_free_rate, "put" if strategy == "put_sell" else "call")
                 premium = midpoint if strategy in {"put_sell", "covered_call"} else ask
                 spread_ratio = (ask - bid) / midpoint
                 contracts.append(ScannerContract(
@@ -260,6 +301,7 @@ class YahooDailyScanner:
                     dte=(expiration - today).days,
                     breakeven=round(strike - premium if strategy == "put_sell" else metrics.price - premium if strategy == "covered_call" else strike + premium, 4),
                     return_on_cash=round(premium / (strike if strategy == "put_sell" else metrics.price) * 100, 3) if strategy in {"put_sell", "covered_call"} else None,
+                    gamma=round(gamma, 6), theta=round(theta, 6), vega=round(vega, 6), greeks_source="black_scholes",
                 ))
         positive = [contract.iv for contract in contracts if contract.iv > 0]
         return contracts, median(atm_ivs) if atm_ivs else median(positive) if positive else None
@@ -298,7 +340,7 @@ class YahooDailyScanner:
         if version not in {"v1", "v2", "short_term"}:
             raise ValueError(f"Unsupported scanner version: {version}")
         if version == "short_term":
-            valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else HORIZONS
+            valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
             if horizon not in valid_horizons:
                 raise ValueError(f"Unsupported short-term {strategy} horizon: {horizon}")
         if strategy == "covered_call" and version != "short_term":
@@ -325,12 +367,14 @@ class YahooDailyScanner:
                 self.iv_store.record(item.symbol, today, atm_iv, source="scanner_live_chain")
                 stats = self.iv_store.stats(item.symbol, today)
                 earnings = self._earnings_in_days(ticker, today)
+                ex_dividend, dividend_amount = self._dividend_info(ticker, today) if strategy == "covered_call" else (None, None)
                 if version == "short_term":
                     evaluations = [
                         evaluate_short_term_candidate(
                             strategy, horizon, item, contract, iv_rank=stats.rank,
                             iv_percentile=stats.percentile, iv_history_samples=stats.samples,
                             earnings_in_days=earnings,
+                            ex_dividend_in_days=ex_dividend, dividend_amount=dividend_amount,
                         )
                         for contract in contracts
                     ]

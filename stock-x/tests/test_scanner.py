@@ -10,7 +10,7 @@ import pandas as pd
 from stock_options.iv_history import IVHistoryStore
 from stock_options.disk_cache import JsonDiskCache
 from stock_options.providers.massive import MassiveDataProvider
-from stock_options.scanner_massive import MassiveDailyScanner
+from stock_options.scanner_massive import MassiveDailyScanner, _has_numeric_greeks
 from stock_options.scanner_yahoo import YahooDailyScanner
 
 
@@ -113,7 +113,7 @@ class ScannerTests(unittest.TestCase):
                 return {"results": rows}
             if "/v3/snapshot/options/" in path:
                 return {"results": [
-                    {"details": {"expiration_date": expiration, "strike_price": strike}, "last_quote": {"bid": bid, "ask": ask, "midpoint": (bid + ask) / 2}, "day": {"volume": 500}, "greeks": {"delta": delta}, "implied_volatility": 0.35, "open_interest": 2500}
+                    {"details": {"expiration_date": expiration, "strike_price": strike}, "last_quote": {"bid": bid, "ask": ask, "midpoint": (bid + ask) / 2}, "day": {"volume": 500}, "greeks": {"delta": delta, "gamma": 0.0123, "theta": -0.0456, "vega": 0.0789}, "implied_volatility": 0.35, "open_interest": 2500}
                     for strike, bid, ask, delta in ((110, 1.0, 1.05, -0.10), (120, 1.5, 1.55, -0.16), (130, 2.1, 2.15, -0.24))
                 ]}
             raise AssertionError(path)
@@ -130,6 +130,15 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(result.discovery_count, 3)
         self.assertEqual(result.evaluated_count, 3)
         self.assertTrue(result.candidates or result.watchlist)
+        displayed = result.candidates or result.watchlist
+        self.assertEqual(displayed[0].contract.greeks_source, "massive")
+        self.assertAlmostEqual(displayed[0].contract.gamma or 0, 0.0123)
+
+    def test_massive_greek_provenance_rejects_text_in_delta_field(self):
+        malformed = {"delta": "massive", "gamma": 0.0123, "theta": -0.0456}
+
+        self.assertFalse(_has_numeric_greeks(malformed))
+        self.assertEqual(MassiveDataProvider._number(malformed["delta"], -0.20), -0.20)
 
 
 if __name__ == "__main__":

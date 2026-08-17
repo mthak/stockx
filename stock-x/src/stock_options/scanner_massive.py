@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import math
 import os
 from statistics import median
 from typing import Any
@@ -11,8 +12,18 @@ import pandas as pd
 from .disk_cache import JsonDiskCache
 from .providers.massive import MassiveDataProvider
 from .scanner_models import ScannerContract, StockScanMetrics
-from .scanner_yahoo import YahooDailyScanner, _call_delta, _put_delta
+from .scanner_yahoo import YahooDailyScanner, _option_greeks
 from .short_term_scoring import horizon_spec
+
+
+def _has_numeric_greeks(greeks: dict[str, Any]) -> bool:
+    for name in ("delta", "gamma", "theta"):
+        try:
+            if not math.isfinite(float(greeks.get(name))):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
 
 
 class MassiveDailyScanner(YahooDailyScanner):
@@ -140,9 +151,36 @@ class MassiveDailyScanner(YahooDailyScanner):
         }
         return {symbol: frames.get(symbol, pd.DataFrame()) for symbol in memberships}, market_date, benchmark_returns
 
-    @staticmethod
-    def _earnings_in_days(_ticker: Any, _today: date) -> int | None:
-        return None
+    def _earnings_in_days(self, ticker: Any, today: date) -> int | None:
+        symbol = str(ticker)
+        try:
+            return self._cached(
+                "yahoo_earnings_calendar", {"symbol": symbol, "today": today}, self.history_ttl,
+                lambda: YahooDailyScanner._earnings_in_days(self.quote_ticker_factory(symbol), today),
+            )
+        except Exception:
+            return None
+
+    def _dividend_info(self, ticker: Any, today: date, maximum_days: int = 50) -> tuple[int | None, float | None]:
+        symbol = str(ticker)
+        params = {
+            "ticker": symbol,
+            "ex_dividend_date.gte": today.isoformat(),
+            "ex_dividend_date.lte": (today + timedelta(days=maximum_days)).isoformat(),
+            "limit": "10", "sort": "ex_dividend_date.asc",
+        }
+        try:
+            rows = self._cached(
+                "massive_dividend_calendar", {"symbol": symbol, "params": params}, self.history_ttl,
+                lambda: self.provider._all_results("/stocks/v1/dividends", params, max_pages=1),
+            )
+        except Exception:
+            return None, None
+        for item in rows:
+            raw_date = item.get("ex_dividend_date")
+            if raw_date:
+                return (date.fromisoformat(str(raw_date)) - today).days, self._number(item.get("cash_amount")) or None
+        return None, None
 
     def _contracts(self, ticker: Any, metrics: StockScanMetrics, strategy: str, today: date, *, version: str = "v1", horizon: str = "standard") -> tuple[list[ScannerContract], float | None]:
         if version == "short_term":
@@ -182,7 +220,13 @@ class MassiveDailyScanner(YahooDailyScanner):
             if not expiration_raw or min(strike, bid, ask, iv) <= 0 or ask < bid:
                 continue
             expiration = date.fromisoformat(str(expiration_raw)); dte = (expiration - today).days; years = max(dte / 365, 1 / 365)
-            delta = self._number(greeks.get("delta"), _put_delta(metrics.price, strike, years, iv, self.risk_free_rate) if strategy == "put_sell" else _call_delta(metrics.price, strike, years, iv, self.risk_free_rate))
+            option_type = "put" if strategy == "put_sell" else "call"
+            model_delta, model_gamma, model_theta, model_vega = _option_greeks(metrics.price, strike, years, iv, self.risk_free_rate, option_type)
+            delta = self._number(greeks.get("delta"), model_delta)
+            gamma = self._number(greeks.get("gamma"), model_gamma)
+            theta = self._number(greeks.get("theta"), model_theta)
+            vega = self._number(greeks.get("vega"), model_vega)
+            greeks_source = "massive" if _has_numeric_greeks(greeks) else "black_scholes"
             midpoint = self._number(quote.get("midpoint"), (bid + ask) / 2); premium = midpoint if strategy in {"put_sell", "covered_call"} else ask
             if abs(strike - metrics.price) / metrics.price <= 0.03:
                 atm_ivs.append(iv)
@@ -191,6 +235,7 @@ class MassiveDailyScanner(YahooDailyScanner):
                 open_interest=int(self._number(item.get("open_interest"))), volume=int(self._number(day.get("volume"))), spread_ratio=round((ask - bid) / midpoint, 4), dte=dte,
                 breakeven=round(strike - premium if strategy == "put_sell" else metrics.price - premium if strategy == "covered_call" else strike + premium, 4),
                 return_on_cash=round(premium / (strike if strategy == "put_sell" else metrics.price) * 100, 3) if strategy in {"put_sell", "covered_call"} else None,
+                gamma=round(gamma, 6), theta=round(theta, 6), vega=round(vega, 6), greeks_source=greeks_source,
             ))
         positive = [contract.iv for contract in contracts if contract.iv > 0]
         return contracts, median(atm_ivs) if atm_ivs else median(positive) if positive else None

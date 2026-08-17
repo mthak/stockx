@@ -16,7 +16,7 @@ from .scanner_models import ScannerContract, StockScanMetrics
 from .scanner_scoring import score_scanner_candidate
 from .scanner_yahoo import YahooDailyScanner, load_index_universe
 from .v2_scoring import evaluate_v2_candidate
-from .short_term_scoring import HORIZONS, LONG_CALL_HORIZONS, LONG_CALL_TIME_EXITS, evaluate_short_term_candidate, horizon_spec
+from .short_term_scoring import COVERED_CALL_HORIZONS, HORIZONS, LONG_CALL_HORIZONS, LONG_CALL_TIME_EXITS, evaluate_short_term_candidate, horizon_spec
 
 
 @dataclass(frozen=True)
@@ -204,7 +204,7 @@ class HistoricalOptionsBacktester:
         if version not in {"v1", "v2", "short_term"}:
             raise ValueError(f"Unsupported strategy version: {version}")
         if version == "short_term":
-            valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else HORIZONS
+            valid_horizons = LONG_CALL_HORIZONS if strategy == "long_call" else COVERED_CALL_HORIZONS if strategy == "covered_call" else HORIZONS
             if horizon not in valid_horizons:
                 raise ValueError(f"Unsupported short-term {strategy} horizon: {horizon}")
         if strategy == "covered_call" and version != "short_term":
