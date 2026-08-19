@@ -118,6 +118,8 @@ class Recommendation:
     ask: float
     score: float
     rationale: tuple[str, ...]
+    annualized_return: float = 0.0
+    theta: float = 0.0
 
 
 @dataclass(frozen=True)
